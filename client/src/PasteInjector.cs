@@ -35,7 +35,20 @@ namespace AirAsrClient
         private struct INPUTUNION
         {
             [FieldOffset(0)]
+            public MOUSEINPUT mi;
+            [FieldOffset(0)]
             public KEYBDINPUT ki;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MOUSEINPUT
+        {
+            public int dx;
+            public int dy;
+            public uint mouseData;
+            public uint dwFlags;
+            public uint time;
+            public IntPtr dwExtraInfo;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -82,6 +95,9 @@ namespace AirAsrClient
         private static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GlobalFree(IntPtr hMem);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
         private static extern IntPtr GlobalLock(IntPtr hMem);
 
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -92,6 +108,11 @@ namespace AirAsrClient
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+        internal static int GetInputStructSize()
+        {
+            return Marshal.SizeOf(typeof(INPUT));
+        }
 
         public static string GetForegroundAppName()
         {
@@ -182,7 +203,11 @@ namespace AirAsrClient
             IntPtr hMem = GlobalAlloc(GMEM_MOVEABLE, new UIntPtr((uint)bytes.Length));
             if (hMem == IntPtr.Zero) return false;
             IntPtr ptr = GlobalLock(hMem);
-            if (ptr == IntPtr.Zero) return false;
+            if (ptr == IntPtr.Zero)
+            {
+                GlobalFree(hMem);
+                return false;
+            }
             try
             {
                 Marshal.Copy(bytes, 0, ptr, bytes.Length);
@@ -191,7 +216,12 @@ namespace AirAsrClient
             {
                 GlobalUnlock(hMem);
             }
-            return SetClipboardData(format, hMem) != IntPtr.Zero;
+            if (SetClipboardData(format, hMem) == IntPtr.Zero)
+            {
+                GlobalFree(hMem);
+                return false;
+            }
+            return true;
         }
 
         private static bool TryOpenClipboardWithRetry()

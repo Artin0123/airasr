@@ -26,6 +26,9 @@ namespace AirAsrClient
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         private static extern int SetWindowTheme(IntPtr hwnd, string subAppName, string subIdList);
 
+        [DllImport("user32.dll")]
+        private static extern short GetKeyState(int nVirtKey);
+
         private readonly LocalConfig _config;
         private CloudCache _cache;
         private readonly DictationController _controller;
@@ -513,7 +516,10 @@ namespace AirAsrClient
             e.Handled = true;
 
             int vk = (int)e.KeyCode;
-            bool isRight = (vk == (int)Keys.RControlKey || vk == (int)Keys.RShiftKey || vk == (int)Keys.RMenu);
+            bool isRight = false;
+            if (vk == 0x11) isRight = (GetKeyState(0xA3) & 0x8000) != 0;      // VK_RCONTROL
+            else if (vk == 0x10) isRight = (GetKeyState(0xA1) & 0x8000) != 0; // VK_RSHIFT
+            else if (vk == 0x12) isRight = (GetKeyState(0xA5) & 0x8000) != 0; // VK_RMENU
             string name = HotkeyManager.NormalizeKeyName(vk, isRight);
             if (HotkeyManager.IsForbiddenKey(name)) return;
 
@@ -586,9 +592,7 @@ namespace AirAsrClient
                 return;
             }
 
-            DateTime dt = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)
-                .AddMilliseconds(_cache.syncedAt)
-                .ToLocalTime();
+            DateTime dt = LogStore.FromUnixMs(_cache.syncedAt);
 
             string singleName = string.IsNullOrEmpty(_cache.settings.activeSingle) ? "未設定" : _cache.settings.activeSingle;
             _summaryLabel.Text = string.Format("已同步 {0:MM-dd HH:mm} · 單次：{1} · 即時：google", dt, singleName);
@@ -658,9 +662,7 @@ namespace AirAsrClient
             for (int i = entries.Count - 1; i >= 0; i--)
             {
                 LogEntry e = entries[i];
-                DateTime dt = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)
-                    .AddMilliseconds(e.timestamp)
-                    .ToLocalTime();
+                DateTime dt = LogStore.FromUnixMs(e.timestamp);
 
                 sb.AppendLine(string.Format("[{0:MM-dd HH:mm:ss}] [{1}] {2}", dt, e.app, e.summary));
                 if (!string.IsNullOrEmpty(e.detail))

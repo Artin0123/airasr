@@ -80,6 +80,7 @@ namespace AirAsrClient
                 {
                     cache.settings = new CloudSettings();
                 }
+                CloudClient.EnsureSettingsDefaults(cache.settings);
                 return cache;
             }
             catch

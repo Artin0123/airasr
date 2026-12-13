@@ -25,7 +25,7 @@
 
 ## Phase 4：供應商串接與聯調
 
-- [ ] 實作雲端同步：`client/src/CloudClient.cs`
-- [ ] 實作單次與潤飾：`client/src/Providers.cs`
-- [ ] 實作即時串流：`client/src/GoogleLiveClient.cs`
-- [ ] 全專案編譯、靜態檢查與測試收尾
+- [x] 實作雲端同步：`client/src/CloudClient.cs`
+- [x] 實作單次與潤飾：`client/src/Providers.cs`
+- [x] 實作即時串流：`client/src/GoogleLiveClient.cs`
+- [x] 全專案編譯、靜態檢查與測試收尾

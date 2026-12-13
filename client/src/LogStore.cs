@@ -22,6 +22,13 @@ namespace AirAsrClient
             return (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
         }
 
+        public static DateTime FromUnixMs(long ms)
+        {
+            return new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)
+                .AddMilliseconds(ms)
+                .ToLocalTime();
+        }
+
         public static List<LogEntry> LoadAndPrune()
         {
             lock (SyncLock)
@@ -82,9 +89,13 @@ namespace AirAsrClient
                     entry.timestamp = NowMs();
                 }
 
-                List<LogEntry> entries = LoadAndPrune();
-                entries.Add(entry);
-                WriteAll(entries);
+                try
+                {
+                    File.AppendAllText(LogPath, Json.Serialize(entry) + Environment.NewLine, new UTF8Encoding(false));
+                }
+                catch
+                {
+                }
             }
         }
 

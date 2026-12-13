@@ -189,16 +189,26 @@ namespace AirAsrClient
 
         public byte[] Stop(out double durationSeconds, out double peakDbFs)
         {
+            IntPtr hWaveIn;
             lock (_lock)
             {
                 _recording = false;
+                hWaveIn = _hWaveIn;
+                _hWaveIn = IntPtr.Zero;
+            }
+
+            if (hWaveIn != IntPtr.Zero)
+            {
+                try { waveInStop(hWaveIn); } catch { }
+                try { waveInReset(hWaveIn); } catch { }
+            }
+
+            lock (_lock)
+            {
                 byte[] pcm = new byte[0];
 
-                if (_hWaveIn != IntPtr.Zero)
+                if (hWaveIn != IntPtr.Zero)
                 {
-                    try { waveInStop(_hWaveIn); } catch { }
-                    try { waveInReset(_hWaveIn); } catch { }
-
                     int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
                     if (_headerPtrs != null)
                     {
@@ -206,7 +216,7 @@ namespace AirAsrClient
                         {
                             if (_headerPtrs[i] != IntPtr.Zero)
                             {
-                                try { waveInUnprepareHeader(_hWaveIn, _headerPtrs[i], hdrSize); } catch { }
+                                try { waveInUnprepareHeader(hWaveIn, _headerPtrs[i], hdrSize); } catch { }
                                 Marshal.FreeHGlobal(_headerPtrs[i]);
                                 _headerPtrs[i] = IntPtr.Zero;
                             }
@@ -224,8 +234,7 @@ namespace AirAsrClient
                         }
                     }
 
-                    try { waveInClose(_hWaveIn); } catch { }
-                    _hWaveIn = IntPtr.Zero;
+                    try { waveInClose(hWaveIn); } catch { }
                 }
 
                 if (_pcmStream != null)

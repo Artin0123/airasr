@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -15,6 +16,13 @@ namespace AirAsrClient
             ClosingRealtime
         }
 
+        private sealed class PasteJob
+        {
+            public string Text;
+            public string WriteMethod;
+            public LogEntry Entry;
+        }
+
         private readonly LocalConfig _config;
         private CloudCache _cache;
         private readonly CapsuleForm _capsule;
@@ -24,7 +32,13 @@ namespace AirAsrClient
         private GoogleLiveClient _liveClient;
         private System.Windows.Forms.Timer _maxTimer;
 
+        private readonly ConcurrentQueue<PasteJob> _pasteQueue = new ConcurrentQueue<PasteJob>();
+        private readonly AutoResetEvent _pasteSignal = new AutoResetEvent(false);
+        private readonly Thread _pasteThread;
+        private volatile bool _disposed;
+
         private State _state = State.Idle;
+        private int _sessionId;
         private DateTime _startedAt;
         private double _latestRms;
         private string _targetApp = "";
@@ -51,6 +65,10 @@ namespace AirAsrClient
             _maxTimer = new System.Windows.Forms.Timer();
             _maxTimer.Interval = 150;
             _maxTimer.Tick += OnTimerTick;
+
+            _pasteThread = new Thread(RunPasteLoop);
+            _pasteThread.IsBackground = true;
+            _pasteThread.Start();
         }
 
         public void AttachWindow(IntPtr hwnd)
@@ -133,6 +151,7 @@ namespace AirAsrClient
             }
 
             _targetApp = PasteInjector.GetForegroundAppName();
+            _sessionId++;
             _latestRms = 0;
             _startedAt = DateTime.UtcNow;
 
@@ -219,6 +238,7 @@ namespace AirAsrClient
             bool usePolish = _config.usePolish;
             bool useVocab = _config.useVocab;
             string app = _targetApp;
+            int sessionId = _sessionId;
 
             Thread t = new Thread(delegate()
             {
@@ -233,6 +253,7 @@ namespace AirAsrClient
 
                 _uiDispatcher.BeginInvoke((Action)delegate
                 {
+                    if (sessionId != _sessionId) return;
                     _state = State.Idle;
                     if (!string.IsNullOrEmpty(err))
                     {
@@ -242,12 +263,6 @@ namespace AirAsrClient
 
                     _capsule.HideCapsule();
                     if (string.IsNullOrWhiteSpace(text)) return;
-
-                    PasteStatus status = PasteInjector.InjectText(text, writeMethod);
-                    if (status != PasteStatus.Success)
-                    {
-                        ShowCapsuleError("貼上失敗，文字已留在剪貼簿", text);
-                    }
 
                     LogEntry entry = new LogEntry();
                     entry.type = "transcript";
@@ -259,8 +274,7 @@ namespace AirAsrClient
                     entry.chars = text.Length;
                     entry.summary = string.Format("{0} 單次聽寫完成（{1:F1}s / {2:F1}s）", active, duration, elapsed);
                     entry.detail = text;
-                    LogStore.Append(entry);
-                    NotifyLogsUpdated();
+                    EnqueuePaste(text, writeMethod, entry);
                 });
             });
             t.IsBackground = true;
@@ -285,11 +299,6 @@ namespace AirAsrClient
                 _uiDispatcher.BeginInvoke((Action)delegate
                 {
                     if (string.IsNullOrWhiteSpace(text)) return;
-                    PasteStatus status = PasteInjector.InjectText(text, _config.writeMethod);
-                    if (status != PasteStatus.Success)
-                    {
-                        ShowCapsuleError("貼上失敗，文字已留在剪貼簿", text);
-                    }
 
                     LogEntry entry = new LogEntry();
                     entry.type = "transcript";
@@ -301,8 +310,7 @@ namespace AirAsrClient
                     entry.chars = text.Length;
                     entry.summary = "google 即時聽寫句級定稿";
                     entry.detail = text;
-                    LogStore.Append(entry);
-                    NotifyLogsUpdated();
+                    EnqueuePaste(text, _config.writeMethod, entry);
                 });
             };
             _liveClient.OnError += delegate(string err)
@@ -360,11 +368,66 @@ namespace AirAsrClient
         private void CancelDictation()
         {
             if (_state == State.Idle) return;
+            _sessionId++;
             _maxTimer.Stop();
             CleanupCapture();
             CleanupLive();
             _capsule.HideCapsule();
             _state = State.Idle;
+        }
+
+        private void EnqueuePaste(string text, string writeMethod, LogEntry entry)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(text)) return;
+            PasteJob job = new PasteJob();
+            job.Text = text;
+            job.WriteMethod = writeMethod;
+            job.Entry = entry;
+            _pasteQueue.Enqueue(job);
+            try { _pasteSignal.Set(); } catch { }
+        }
+
+        private void RunPasteLoop()
+        {
+            while (!_disposed)
+            {
+                PasteJob job;
+                while (_pasteQueue.TryDequeue(out job))
+                {
+                    if (_disposed) return;
+
+                    PasteStatus status = PasteInjector.InjectText(job.Text, job.WriteMethod);
+                    if (job.Entry != null)
+                    {
+                        LogStore.Append(job.Entry);
+                    }
+
+                    if (!_disposed && _uiDispatcher.IsHandleCreated && !_uiDispatcher.IsDisposed)
+                    {
+                        PasteStatus capturedStatus = status;
+                        string capturedText = job.Text;
+                        try
+                        {
+                            _uiDispatcher.BeginInvoke((Action)delegate
+                            {
+                                if (capturedStatus != PasteStatus.Success)
+                                {
+                                    ShowCapsuleError("貼上失敗，文字已留在剪貼簿", capturedText);
+                                }
+                                else
+                                {
+                                    NotifyLogsUpdated();
+                                }
+                            });
+                        }
+                        catch
+                        {
+                        }
+                    }
+                }
+
+                try { _pasteSignal.WaitOne(200); } catch { break; }
+            }
         }
 
         private void ShowCapsuleError(string shortMsg, string detail)
@@ -408,6 +471,12 @@ namespace AirAsrClient
 
         public void Dispose()
         {
+            if (_disposed) return;
+            _disposed = true;
+            try { _pasteSignal.Set(); } catch { }
+            try { if (_pasteThread != null && _pasteThread.IsAlive) _pasteThread.Join(300); } catch { }
+            try { _pasteSignal.Dispose(); } catch { }
+
             CancelDictation();
             if (_hotkey != null) _hotkey.Dispose();
             if (_maxTimer != null) _maxTimer.Dispose();
