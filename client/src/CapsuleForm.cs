@@ -121,12 +121,9 @@ namespace AirAsrClient
             get { return true; }
         }
 
-        public void PositionAt(int x, int y, bool realtime)
+        private void PositionAt(int x, int y, int logicalW, int logicalH)
         {
-            _isRealtime = realtime;
             float scale = GetScale();
-            int logicalW = realtime ? 480 : 142;
-            int logicalH = realtime ? 70 : 40;
             int w = (int)Math.Round(logicalW * scale);
             int h = (int)Math.Round(logicalH * scale);
 
@@ -139,6 +136,12 @@ namespace AirAsrClient
 
             Location = new Point(x, y);
             Size = new Size(w, h);
+        }
+
+        public void PositionAt(int x, int y, bool realtime)
+        {
+            _isRealtime = realtime;
+            PositionAt(x, y, realtime ? 480 : 142, realtime ? 70 : 40);
         }
 
         public void ShowListening(bool realtime, int savedX, int savedY)
@@ -176,7 +179,8 @@ namespace AirAsrClient
         {
             _errorTimer.Stop();
             _errorText = message ?? "發生錯誤";
-            PositionAt(savedX, savedY, false);
+            _isRealtime = false;
+            PositionAt(savedX, savedY, 260, 40);
             if (!Visible) Show();
             RenderFrame();
             _errorTimer.Start();
@@ -241,8 +245,9 @@ namespace AirAsrClient
             if (!IsHandleCreated) return;
 
             float scale = GetScale();
-            bool realtimeLayout = _isRealtime && string.IsNullOrEmpty(_errorText);
-            int logicalW = realtimeLayout ? 480 : 142;
+            bool hasError = !string.IsNullOrEmpty(_errorText);
+            bool realtimeLayout = _isRealtime && !hasError;
+            int logicalW = hasError ? 260 : (realtimeLayout ? 480 : 142);
             int logicalH = realtimeLayout ? 70 : 40;
             int w = Math.Max(1, (int)Math.Round(logicalW * scale));
             int h = Math.Max(1, (int)Math.Round(logicalH * scale));
@@ -372,7 +377,10 @@ namespace AirAsrClient
                     float bh = Math.Max(4f * scale, _bars[i] * maxBarH);
                     float bx = barStartX + i * (barW + gap);
                     float by = cy - bh / 2f;
-                    g.FillRectangle(barBrush, bx, by, barW, bh);
+                    using (GraphicsPath barPath = CreateRoundedRect(bx, by, barW, bh, barW / 2f))
+                    {
+                        g.FillPath(barBrush, barPath);
+                    }
                 }
             }
         }

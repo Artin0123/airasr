@@ -216,15 +216,17 @@ namespace AirAsrClient
             string active = _cache.settings.activeSingle;
             CloudSettings settings = _cache.settings;
             string writeMethod = _config.writeMethod;
+            bool usePolish = _config.usePolish;
+            bool useVocab = _config.useVocab;
             string app = _targetApp;
 
             Thread t = new Thread(delegate()
             {
                 string err;
                 double elapsed;
-                string text = Providers.TranscribeSingle(settings, wav, out elapsed, out err);
+                string text = Providers.TranscribeSingle(settings, wav, useVocab, out elapsed, out err);
 
-                if (!string.IsNullOrEmpty(text) && settings.polish != null && settings.polish.enabled)
+                if (!string.IsNullOrEmpty(text) && usePolish)
                 {
                     text = Providers.PolishText(settings, text);
                 }
@@ -267,7 +269,7 @@ namespace AirAsrClient
 
         private void StartRealtimeSession()
         {
-            _liveClient = new GoogleLiveClient(_cache.settings);
+            _liveClient = new GoogleLiveClient(_cache.settings, _config.useVocab);
             _liveClient.OnInterimText += delegate(string text)
             {
                 _uiDispatcher.BeginInvoke((Action)delegate

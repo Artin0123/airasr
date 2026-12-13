@@ -58,10 +58,17 @@ namespace AirAsrClient
 
                 controller = new DictationController(config, cache, dummy);
                 form = new SettingsForm(config, cache, controller);
-                form.HandleCreated += delegate
+                if (form.IsHandleCreated)
                 {
                     controller.AttachWindow(form.Handle);
-                };
+                }
+                else
+                {
+                    form.HandleCreated += delegate
+                    {
+                        controller.AttachWindow(form.Handle);
+                    };
+                }
 
                 Application.Run(form);
 

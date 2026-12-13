@@ -10,6 +10,8 @@ namespace AirAsrClient
         public string hotkey { get; set; }
         public string writeMethod { get; set; }
         public bool sound { get; set; }
+        public bool usePolish { get; set; }
+        public bool useVocab { get; set; }
         public int capsuleX { get; set; }
         public int capsuleY { get; set; }
 
@@ -21,6 +23,8 @@ namespace AirAsrClient
             hotkey = "Right Ctrl";
             writeMethod = "ctrlv";
             sound = true;
+            usePolish = false;
+            useVocab = false;
             capsuleX = -1;
             capsuleY = -1;
         }

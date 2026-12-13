@@ -8,7 +8,7 @@ namespace AirAsrClient
         public event Action<string> OnFinalText;
         public event Action<string> OnError;
 
-        public GoogleLiveClient(CloudSettings settings)
+        public GoogleLiveClient(CloudSettings settings, bool useVocab)
         {
         }
 

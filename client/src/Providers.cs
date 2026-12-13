@@ -16,7 +16,7 @@ namespace AirAsrClient
             return null;
         }
 
-        public static string TranscribeSingle(CloudSettings settings, byte[] wavBytes, out double elapsedSeconds, out string error)
+        public static string TranscribeSingle(CloudSettings settings, byte[] wavBytes, bool useVocab, out double elapsedSeconds, out string error)
         {
             elapsedSeconds = 0;
             error = "尚未實作單次轉寫（Phase 4）";
