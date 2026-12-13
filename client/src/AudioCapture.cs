@@ -1,0 +1,283 @@
+using System;
+using System.IO;
+using System.Media;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace AirAsrClient
+{
+    public sealed class AudioCapture : IDisposable
+    {
+        private const int SampleRate = 16000;
+        private const int Channels = 1;
+        private const int BitsPerSample = 16;
+        private const int BufferMs = 100;
+        private const int BufferBytes = SampleRate * (BitsPerSample / 8) * Channels * BufferMs / 1000; // 3200 bytes
+        private const int BufferCount = 4;
+
+        private const int WAVE_MAPPER = -1;
+        private const int CALLBACK_FUNCTION = 0x00030000;
+        private const int MM_WIM_DATA = 0x3C0;
+
+        private delegate void WaveInProc(IntPtr hwi, int uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WAVEFORMATEX
+        {
+            public ushort wFormatTag;
+            public ushort nChannels;
+            public uint nSamplesPerSec;
+            public uint nAvgBytesPerSec;
+            public ushort nBlockAlign;
+            public ushort wBitsPerSample;
+            public ushort cbSize;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WAVEHDR
+        {
+            public IntPtr lpData;
+            public uint dwBufferLength;
+            public uint dwBytesRecorded;
+            public IntPtr dwUser;
+            public uint dwFlags;
+            public uint dwLoops;
+            public IntPtr lpNext;
+            public IntPtr reserved;
+        }
+
+        [DllImport("winmm.dll")]
+        private static extern int waveInOpen(out IntPtr phwi, int uDeviceID, ref WAVEFORMATEX lpFormat, WaveInProc dwCallback, IntPtr dwInstance, int fdwOpen);
+
+        [DllImport("winmm.dll")]
+        private static extern int waveInPrepareHeader(IntPtr hwi, IntPtr pwh, int cbwh);
+
+        [DllImport("winmm.dll")]
+        private static extern int waveInUnprepareHeader(IntPtr hwi, IntPtr pwh, int cbwh);
+
+        [DllImport("winmm.dll")]
+        private static extern int waveInAddBuffer(IntPtr hwi, IntPtr pwh, int cbwh);
+
+        [DllImport("winmm.dll")]
+        private static extern int waveInStart(IntPtr hwi);
+
+        [DllImport("winmm.dll")]
+        private static extern int waveInStop(IntPtr hwi);
+
+        [DllImport("winmm.dll")]
+        private static extern int waveInReset(IntPtr hwi);
+
+        [DllImport("winmm.dll")]
+        private static extern int waveInClose(IntPtr hwi);
+
+        private readonly object _lock = new object();
+        private IntPtr _hWaveIn = IntPtr.Zero;
+        private WaveInProc _callback;
+        private IntPtr[] _headerPtrs;
+        private GCHandle[] _bufferHandles;
+        private byte[][] _buffers;
+        private MemoryStream _pcmStream;
+        private volatile bool _recording;
+        private short _peakSample;
+
+        public event Action<byte[], double> OnChunk;
+
+        public void Start()
+        {
+            lock (_lock)
+            {
+                if (_recording) return;
+
+                _pcmStream = new MemoryStream();
+                _peakSample = 0;
+                _callback = new WaveInProc(OnWaveInCallback);
+
+                WAVEFORMATEX fmt = new WAVEFORMATEX();
+                fmt.wFormatTag = 1; // PCM
+                fmt.nChannels = Channels;
+                fmt.nSamplesPerSec = SampleRate;
+                fmt.wBitsPerSample = BitsPerSample;
+                fmt.nBlockAlign = (ushort)(Channels * (BitsPerSample / 8));
+                fmt.nAvgBytesPerSec = (uint)(SampleRate * fmt.nBlockAlign);
+                fmt.cbSize = 0;
+
+                int res = waveInOpen(out _hWaveIn, WAVE_MAPPER, ref fmt, _callback, IntPtr.Zero, CALLBACK_FUNCTION);
+                if (res != 0 || _hWaveIn == IntPtr.Zero)
+                {
+                    throw new InvalidOperationException("無法開啟麥克風裝置 (waveInOpen=" + res + ")");
+                }
+
+                _headerPtrs = new IntPtr[BufferCount];
+                _bufferHandles = new GCHandle[BufferCount];
+                _buffers = new byte[BufferCount][];
+
+                int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
+                for (int i = 0; i < BufferCount; i++)
+                {
+                    _buffers[i] = new byte[BufferBytes];
+                    _bufferHandles[i] = GCHandle.Alloc(_buffers[i], GCHandleType.Pinned);
+
+                    WAVEHDR hdr = new WAVEHDR();
+                    hdr.lpData = _bufferHandles[i].AddrOfPinnedObject();
+                    hdr.dwBufferLength = (uint)BufferBytes;
+
+                    _headerPtrs[i] = Marshal.AllocHGlobal(hdrSize);
+                    Marshal.StructureToPtr(hdr, _headerPtrs[i], false);
+
+                    waveInPrepareHeader(_hWaveIn, _headerPtrs[i], hdrSize);
+                    waveInAddBuffer(_hWaveIn, _headerPtrs[i], hdrSize);
+                }
+
+                _recording = true;
+                waveInStart(_hWaveIn);
+            }
+        }
+
+        private void OnWaveInCallback(IntPtr hwi, int uMsg, IntPtr dwInstance, IntPtr dwParam1, IntPtr dwParam2)
+        {
+            if (uMsg != MM_WIM_DATA || !_recording || dwParam1 == IntPtr.Zero)
+            {
+                return;
+            }
+
+            WAVEHDR hdr = (WAVEHDR)Marshal.PtrToStructure(dwParam1, typeof(WAVEHDR));
+            int recorded = (int)hdr.dwBytesRecorded;
+
+            if (recorded > 0 && hdr.lpData != IntPtr.Zero)
+            {
+                byte[] chunk = new byte[recorded];
+                Marshal.Copy(hdr.lpData, chunk, 0, recorded);
+
+                double sumSq = 0;
+                int sampleCount = recorded / 2;
+                for (int i = 0; i < sampleCount; i++)
+                {
+                    short sample = (short)(chunk[i * 2] | (chunk[i * 2 + 1] << 8));
+                    short abs = sample == short.MinValue ? short.MaxValue : Math.Abs(sample);
+                    if (abs > _peakSample) _peakSample = abs;
+                    double norm = sample / 32768.0;
+                    sumSq += norm * norm;
+                }
+                double rms = sampleCount > 0 ? Math.Sqrt(sumSq / sampleCount) : 0;
+
+                lock (_lock)
+                {
+                    if (_recording && _pcmStream != null)
+                    {
+                        _pcmStream.Write(chunk, 0, chunk.Length);
+                    }
+                }
+
+                Action<byte[], double> handler = OnChunk;
+                if (handler != null)
+                {
+                    handler(chunk, rms);
+                }
+            }
+
+            if (_recording && _hWaveIn != IntPtr.Zero)
+            {
+                try
+                {
+                    waveInAddBuffer(_hWaveIn, dwParam1, Marshal.SizeOf(typeof(WAVEHDR)));
+                }
+                catch
+                {
+                }
+            }
+        }
+
+        public byte[] Stop(out double durationSeconds, out double peakDbFs)
+        {
+            lock (_lock)
+            {
+                _recording = false;
+                byte[] pcm = new byte[0];
+
+                if (_hWaveIn != IntPtr.Zero)
+                {
+                    try { waveInStop(_hWaveIn); } catch { }
+                    try { waveInReset(_hWaveIn); } catch { }
+
+                    int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
+                    if (_headerPtrs != null)
+                    {
+                        for (int i = 0; i < _headerPtrs.Length; i++)
+                        {
+                            if (_headerPtrs[i] != IntPtr.Zero)
+                            {
+                                try { waveInUnprepareHeader(_hWaveIn, _headerPtrs[i], hdrSize); } catch { }
+                                Marshal.FreeHGlobal(_headerPtrs[i]);
+                                _headerPtrs[i] = IntPtr.Zero;
+                            }
+                        }
+                    }
+
+                    if (_bufferHandles != null)
+                    {
+                        for (int i = 0; i < _bufferHandles.Length; i++)
+                        {
+                            if (_bufferHandles[i].IsAllocated)
+                            {
+                                _bufferHandles[i].Free();
+                            }
+                        }
+                    }
+
+                    try { waveInClose(_hWaveIn); } catch { }
+                    _hWaveIn = IntPtr.Zero;
+                }
+
+                if (_pcmStream != null)
+                {
+                    pcm = _pcmStream.ToArray();
+                    _pcmStream.Dispose();
+                    _pcmStream = null;
+                }
+
+                durationSeconds = pcm.Length / (double)(SampleRate * 2);
+                peakDbFs = _peakSample > 0 ? 20.0 * Math.Log10(_peakSample / 32768.0) : -120.0;
+                return pcm;
+            }
+        }
+
+        public static byte[] WrapPcmAsWav(byte[] pcm)
+        {
+            using (MemoryStream ms = new MemoryStream(44 + pcm.Length))
+            using (BinaryWriter bw = new BinaryWriter(ms, Encoding.ASCII))
+            {
+                bw.Write(Encoding.ASCII.GetBytes("RIFF"));
+                bw.Write(36 + pcm.Length);
+                bw.Write(Encoding.ASCII.GetBytes("WAVE"));
+                bw.Write(Encoding.ASCII.GetBytes("fmt "));
+                bw.Write(16);
+                bw.Write((short)1);
+                bw.Write((short)Channels);
+                bw.Write(SampleRate);
+                bw.Write(SampleRate * 2);
+                bw.Write((short)2);
+                bw.Write((short)BitsPerSample);
+                bw.Write(Encoding.ASCII.GetBytes("data"));
+                bw.Write(pcm.Length);
+                bw.Write(pcm);
+                return ms.ToArray();
+            }
+        }
+
+        public static void PlayWavSync(byte[] wavBytes)
+        {
+            using (MemoryStream ms = new MemoryStream(wavBytes))
+            using (SoundPlayer player = new SoundPlayer(ms))
+            {
+                player.PlaySync();
+            }
+        }
+
+        public void Dispose()
+        {
+            double d;
+            double p;
+            Stop(out d, out p);
+        }
+    }
+}

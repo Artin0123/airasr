@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>airasr 登入</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/css/style.css" />
+  </head>
+  <body>
+    <main class="login-wrap">
+      <form id="login-form" class="login-card">
+        <h1 class="login-title">airasr</h1>
+        <div class="field">
+          <label for="token">連線密碼</label>
+          <input
+            id="token"
+            name="token"
+            type="password"
+            class="input"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <button id="login-btn" type="submit" class="btn btn-primary" style="width: 100%">
+          登入
+        </button>
+        <div id="login-error" class="error-text" role="alert"></div>
+      </form>
+    </main>
+    <script type="module" src="/dist/login.js"></script>
+  </body>
+</html>

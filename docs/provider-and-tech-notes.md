@@ -10,33 +10,60 @@
 
 不指定語言（自動偵測）時，四個來源對單一中文音訊皆能正確辨識；指定語言時，各家實際效果與代碼規範如下：
 
-| 來源 | 參數名稱 | 可用選項（傳入值） | 實測行為與注意事項 |
-| --- | --- | --- | --- |
-| **groq**（單次） | `language`（ISO-639-1） | 自動、中文 (`zh`)、英文 (`en`) | 嚴格驗證代碼（傳 `zh-TW` 會回 400）。對**純語言音訊有強制效果**（純中文傳 `en` 會強制亂譯為英文）；中英混合音訊下三種設定皆保留所有句子。 |
-| **mistral**（單次） | `language`（兩碼） | 自動、中文 (`zh`)、英文 (`en`) | 嚴格驗證代碼（傳 `zh-TW` 會回 422）。實測**中英混合音訊在「自動偵測」與 `zh` 下會把中間英文句子整句丟掉**，僅指定 `en` 時能完整保留英文句子（多次實測結果一致）。 |
-| **google**（單次） | `language_codes`（BCP-47 陣列） | 自動、台灣繁體 (`cmn-Hant-TW`)、簡體 (`cmn-Hans-CN`)、英文 (`en-US`) | 自動偵測偏向簡體；`Hant`/`Hans` 文字代碼決定輸出繁體或簡體（地區碼不影響字體）。`en-US` 僅作提示，不強制改寫混合音訊。 |
-| **google**（即時 Live） | `languageCodes`（BCP-47 陣列） | 同上 | 與單次行為一致：`cmn-Hant-TW` 穩定輸出繁體、`cmn-Hans-CN` 輸出簡體。 |
+| 來源                    | 參數名稱                        | 可用選項（傳入值）                                                   | 實測行為與注意事項                                                                                                                                                |
+| ----------------------- | ------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **groq**（單次）        | `language`（ISO-639-1）         | 自動、中文 (`zh`)、英文 (`en`)                                       | 嚴格驗證代碼（傳 `zh-TW` 會回 400）。對**純語言音訊有強制效果**（純中文傳 `en` 會強制亂譯為英文）；中英混合音訊下三種設定皆保留所有句子。                         |
+| **mistral**（單次）     | `language`（兩碼）              | 自動、中文 (`zh`)、英文 (`en`)                                       | 嚴格驗證代碼（傳 `zh-TW` 會回 422）。實測**中英混合音訊在「自動偵測」與 `zh` 下會把中間英文句子整句丟掉**，僅指定 `en` 時能完整保留英文句子（多次實測結果一致）。 |
+| **google**（單次）      | `language_codes`（BCP-47 陣列） | 自動、台灣繁體 (`cmn-Hant-TW`)、簡體 (`cmn-Hans-CN`)、英文 (`en-US`) | 自動偵測偏向簡體；`Hant`/`Hans` 文字代碼決定輸出繁體或簡體（地區碼不影響字體）。`en-US` 僅作提示，不強制改寫混合音訊。                                            |
+| **google**（即時 Live） | `languageCodes`（BCP-47 陣列）  | 同上                                                                 | 與單次行為一致：`cmn-Hant-TW` 穩定輸出繁體、`cmn-Hans-CN` 輸出簡體。                                                                                              |
 
 ### 1.2 時間戳粒度與自動對應策略
 
 前端音檔轉寫僅提供單一「啟用時間戳」開關，後端依各來源實測最穩定的粒度自動對應：
 
-| 來源 | 支援粒度 | 後端自動選用 | 實測理由與回應欄位 |
-| --- | --- | --- | --- |
-| **groq** | `segment`、`word` | **`word`＋規則分行** | 實測開啟詞彙（`prompt`）時，`segment` 會將整段多句合併為 1 段而失效；固定走 `word`（`response_format=verbose_json`、`timestamp_granularities[]=word`，讀頂層 `words[]` 的 `{word, start, end}`）在開關詞彙下皆穩定。 |
-| **google** | 僅 `word` | **`word`＋規則分行** | API 僅提供字詞時間戳（`mode: { type: "verbatim", timestamp_granularities: ["word"] }`），讀 `steps[0].content[0].annotations[]` 中 `type == "word_info"` 的 `text`、`start_offset`、`end_offset`（格式如 `"0.100s"`）。 |
-| **mistral** | `segment` 或 `word`（一次僅一種） | **`segment`** | 實測 `segment`（`response_format=verbose_json`、`timestamp_granularities[]=segment`）分句自然且時間邊界含空隙、準確度高；結果位於 `segments[]` 的 `{text, start, end}`。 |
+| 來源        | 支援粒度                          | 後端自動選用         | 實測理由與回應欄位                                                                                                                                                                                                      |
+| ----------- | --------------------------------- | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **groq**    | `segment`、`word`                 | **`word`＋規則分行** | 實測開啟詞彙（`prompt`）時，`segment` 會將整段多句合併為 1 段而失效；固定走 `word`（`response_format=verbose_json`、`timestamp_granularities[]=word`，讀頂層 `words[]` 的 `{word, start, end}`）在開關詞彙下皆穩定。    |
+| **google**  | 僅 `word`                         | **`word`＋規則分行** | API 僅提供字詞時間戳（`mode: { type: "verbatim", timestamp_granularities: ["word"] }`），讀 `steps[0].content[0].annotations[]` 中 `type == "word_info"` 的 `text`、`start_offset`、`end_offset`（格式如 `"0.100s"`）。 |
+| **mistral** | `segment` 或 `word`（一次僅一種） | **`segment`**        | 實測 `segment`（`response_format=verbose_json`、`timestamp_granularities[]=segment`）分句自然且時間邊界含空隙、準確度高；結果位於 `segments[]` 的 `{text, start, end}`。                                                |
 
-### 1.3 詞彙參數與 `google` 互斥規則
+### 1.3 詞彙參數、`google` 單次 REST 格式與互斥規則
 
-| 來源 | 詞彙參數格式 | 備註 |
-| --- | --- | --- |
-| **groq** | `prompt`：單一字串，以 `", "` 串接詞彙 | — |
-| **mistral** | `context_bias`：multipart 多個同名欄位，每詞一個欄位 | — |
-| **google**（單次） | `generation_config.transcription_config.custom_vocabulary`：字串陣列 | 受互斥規則限制（見下）。 |
-| **google**（即時 Live） | `setup.inputAudioTranscription.customVocabulary`：字串陣列 | 即時無時間戳與風格，無互斥。 |
+**`google`（單次）Interactions API 協定規格**：
+
+- **端點與驗證**：預設 `POST https://generativelanguage.googleapis.com/v1beta/interactions`，以 `x-goog-api-key: <key>` 標頭驗證。
+- **請求主體（Inline 音訊 `< 20 MB`）**：
+
+  ```json
+  {
+    "model": "gemini-transcribe-1",
+    "input": [
+      { "type": "audio", "data": "<base64>", "mime_type": "audio/wav" }
+    ],
+    "generation_config": {
+      "transcription_config": {
+        "language_codes": ["cmn-Hant-TW"],
+        "custom_vocabulary": ["..."],
+        "mode": { "type": "verbatim", "timestamp_granularities": ["word"] }
+      }
+    }
+  }
+  ```
+
+  - 語言為自動偵測時省略 `language_codes`（或傳空陣列）。
+- **回應讀取**：
+  - 純文字轉寫：依序串接 `steps[].content[]` 中 `type == "text"` 的 `text`（對應 SDK 的 `output_text`）。
+  - 字詞時間戳：讀取 `steps[].content[].annotations[]` 中 `type == "word_info"` 的 `text`、`start_offset`、`end_offset`（格式如 `"0.100s"`）。
+
+| 來源                    | 詞彙參數格式                                                         | 備註                         |
+| ----------------------- | -------------------------------------------------------------------- | ---------------------------- |
+| **groq**                | `prompt`：單一字串，以 `", "` 串接詞彙                               | 端點填入完整請求網址。       |
+| **mistral**             | `context_bias`：multipart 多個同名欄位，每詞一個欄位                 | 端點填入完整請求網址。       |
+| **google**（單次）      | `generation_config.transcription_config.custom_vocabulary`：字串陣列 | 受互斥規則限制（見下）。     |
+| **google**（即時 Live） | `setup.inputAudioTranscription.customVocabulary`：字串陣列           | 即時無時間戳與風格，無互斥。 |
 
 **`google`（單次）輸出風格與互斥優先序**：
+
 - 輸出風格：
   - `verbatim`（預設）：不傳 `mode`，逐字轉錄並保留 `um` / `uh` 等贅字。
   - `smart`：傳 `mode: "smart"`，去除贅字且實測可能改寫或刪減句子內容。
@@ -48,6 +75,7 @@
 
 1. **連線網址**：完整 WSS 網址附加 `?key=<key>`（已有 query 則以 `&key=` 續接）；任何錯誤紀錄輸出前必須遮罩 API Key 與 URL 編碼形式。
 2. **握手（`setup`）**：
+
    ```json
    {
      "setup": {
@@ -60,6 +88,7 @@
      }
    }
    ```
+
    - 伺服器對 `setup` 欄位執行嚴格驗證，不可填入未定義欄位或 `mode`，否則會在 `setupComplete` 前以關閉碼 `1007` 斷線。
    - 等待收到 `setupComplete` 後才開始傳送音訊。
 3. **音訊串流**：每 100 ms 傳送 3200 bytes（16 kHz mono PCM16）base64 封裝於 `realtimeInput.audio`（`mimeType: "audio/pcm;rate=16000"`）；結束錄音時傳送 `{ "realtimeInput": { "audioStreamEnd": true } }`。
@@ -80,10 +109,10 @@
 
 ## 2. 文字後處理（潤飾）協定規格（`openai` 格式）
 
-端點欄位填入 Base URL，發送請求時去除尾端 `/` 後固定附加 `/chat/completions`；提示詞與逐字稿以 `<潤飾提示詞>\n\n<逐字稿>` 組合送出；逾時 20 秒或任何錯誤皆不重試，靜默退回原始轉寫文字。
+端點欄位填入 Base URL，發送請求時去除尾端 `/` 後固定附加 `/chat/completions`；提示詞與逐字稿以 `<潤飾提示詞>\n\n<逐字稿>` 組合送出；只要已填寫端點、Key 與模型且收到請求即執行潤飾（網頁端由轉寫頁 `localStorage` 開關決定是否呼叫 `/api/polish`）；逾時 20 秒或任何錯誤皆不重試，靜默退回原始轉寫文字。
 
-| 格式 | 請求網址 | 認證標頭 | 請求主體 | 回應文字抽取位置 |
-| --- | --- | --- | --- | --- |
+| 格式       | 請求網址                          | 認證標頭                      | 請求主體                                                                 | 回應文字抽取位置             |
+| ---------- | --------------------------------- | ----------------------------- | ------------------------------------------------------------------------ | ---------------------------- |
 | **openai** | `POST <baseUrl>/chat/completions` | `Authorization: Bearer <key>` | `{ "model": "...", "messages": [{ "role": "user", "content": "..." }] }` | `choices[0].message.content` |
 
 ---
@@ -93,6 +122,7 @@
 ### 3.1 字詞時間戳規則分行（`word` → `[m:ss] 一行一句`）
 
 依序套用以下規則（不靠 AI 補標點）：
+
 1. 遇句末標點（`。！？；`、英文 `. ! ? ;`）斷行，排除英文常見縮寫與小數點。
 2. 相鄰詞時間間隔 `>= 1.0` 秒時斷行；若目前行內少於 3 個詞且不到 8 個字則不斷行（避免單一短詞孤立成行）。
 3. 單行超過 `12` 秒或超過 `80` 字（中日韓 `36` 字）時，優先於子句標點切分，無標點則於行內最大時間間隔處切分。
@@ -103,7 +133,7 @@
 - **小檔原檔透傳**：檔案大小 `< 18 MB` 且為常見支援格式（`.mp3`、`.wav`、`.m4a`、`.ogg`、`.flac`）時，直接以原檔位元組與對應 MIME 送至 `/api/transcribe`，不經解碼膨脹。
 - **大檔解碼與靜音切塊**：檔案超過 18 MB 或需切塊／轉檔時，以瀏覽器內建 `Web Audio API`（`AudioContext.decodeAudioData` + `OfflineAudioContext`）解碼重取樣為 16 kHz mono PCM16 WAV（速率 32 KB/s，10 分鐘約 19.2 MB，安全低於 `groq` 25 MB 與 `google` inline 20 MB 限制）；不支援的格式直接提示瀏覽器無法解碼。
 - 切塊門檻：以 `N = ceil(duration / 600)` 等分計算目標切點，於每個目標切點前後 `60` 秒範圍內，以 `20 ms` frame 計算能量，使用 `500 ms` 滑動視窗尋找視窗內最大 frame 能量最低的位置作為下刀點。
-- **5 秒麥克風回放測試**：網頁單次錄音區提供「測試麥克風（5 秒）」按鈕，於記憶體錄製 5 秒 16 kHz mono WAV 後以 `Blob` URL 透過瀏覽器音訊元件立即回放（播完釋放 URL，不呼叫轉寫 API，與錄音／音檔轉寫互鎖）。
+- **5 秒麥克風回放測試**：網頁錄音模式提供「測試麥克風」按鈕，於記憶體錄製 5 秒 16 kHz mono WAV 後以 `Blob` URL 透過瀏覽器音訊元件立即回放（播完釋放 URL，不呼叫轉寫 API，與錄音／音檔轉寫互鎖）。
 
 ---
 
