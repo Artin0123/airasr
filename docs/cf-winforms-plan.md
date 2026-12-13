@@ -26,12 +26,15 @@ src/                            # Cloudflare Pages Worker 後端（Hono + Zod）
   providers.ts                  # groq / google / mistral 單次轉寫與 openai 格式潤飾
   lines.ts                      # word 時間戳規則分行演算法
 frontend/                       # Preact + TSX 前端
-  main.tsx                      # 應用入口與 2 頁導覽（轉寫 / 設定 + 底部登出）
+  main.tsx                      # 應用入口與頂部單行導覽（轉寫 / 設定 + 右側登出）
+  login.ts                      # 獨立登入頁互動腳本
   api.ts                        # fetch 封裝與型別化 API 呼叫
   audio-wav.ts                  # 16 kHz mono PCM16 WAV 編碼、10 分鐘靜音切塊、5 秒麥克風回放
   components/
     TranscribePage.tsx          # 整合轉寫頁（單次錄音＋5 秒測試＋音檔拖曳＋可編輯/復原結果框）
     SettingsPage.tsx            # 設定頁（轉寫來源、後處理來源、詞彙表、手動儲存與 2 秒冷卻）
+    SecretInput.tsx             # 遮罩金鑰輸入與顯示切換元件
+    Select.tsx                  # 統一深色下拉選單元件
     Toast.tsx                   # 輕量提示元件
 public/
   index.html                    # 主應用入口（由 _worker.js 驗證 Cookie，未登入 302 至 /login.html）
@@ -45,6 +48,9 @@ scripts/
 tests/                          # node --test 單元測試（lines、vocab、worker 路由與驗證）
 client/                         # WinForms 本地客戶端（csc.exe / .NET Framework 4.x / C# 5）
   build.ps1                     # 呼叫 Framework64\v4.0.30319\csc.exe 編譯單一 exe
+  test.ps1                      # 編譯並執行桌面端自動化單元測試，跑完自動清除暫存測試檔
+  tests/
+    ClientTests.cs              # 桌面端單元測試（x64 INPUT 大小、詞彙、遮罩、快捷鍵、WAV、統計）
   src/
     Program.cs                  # 入口、單實例 Mutex、Per-Monitor DPI、工作列視窗管理
     Models.cs                   # 本機設定、雲端設定快照、紀錄項目模型
@@ -59,7 +65,7 @@ client/                         # WinForms 本地客戶端（csc.exe / .NET Fram
     CapsuleForm.cs              # 可拖曳、固定大小 GDI+ UpdateLayeredWindow 懸浮膠囊
     LogStore.cs                 # 單一本地紀錄檔（data/logs.jsonl），自動保留最近 7 天並計算統計
     SettingsForm.cs             # WinForms 2 分頁設定視窗（設定 / 紀錄）
-    DictationController.cs      # 單次與即時聽寫狀態機、60 秒計時與流程協調
+    DictationController.cs      # 單次與即時聽寫狀態機、60 秒計時與背景串行貼上佇列
 docs/
   cf-winforms-plan.md
   provider-and-tech-notes.md
@@ -167,7 +173,7 @@ docs/
 }
 ```
 
-- 網頁端「轉寫頁」的音檔專用偏好（音檔來源 `source`、時間戳開關 `timestamps`、詞彙表開關 `useVocab`）存放於瀏覽器 `localStorage`，不寫入 KV。
+- 網頁端「轉寫頁」的本地偏好（輸入模式 `airasr_input_mode`、文字潤飾 `airasr_use_polish`、詞彙表 `airasr_use_vocab`、音檔來源 `airasr_file_source`、時間戳開關 `airasr_file_timestamps`）皆存放於瀏覽器 `localStorage`，不寫入 KV。
 
 ### 3.2 本地客戶端檔案（位於執行檔同層 `data/`）
 
@@ -181,6 +187,8 @@ docs/
      "hotkey": "Right Ctrl",
      "writeMethod": "ctrlv",
      "sound": true,
+     "usePolish": false,
+     "useVocab": false,
      "capsuleX": -1,
      "capsuleY": -1
    }
