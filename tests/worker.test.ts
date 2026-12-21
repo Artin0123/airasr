@@ -442,3 +442,57 @@ test("GET /api/settings strips legacy activeSingle and enabled fields from KV", 
   assert.equal("enabled" in vocab, false);
   assert.equal(vocab.text, "Gemini");
 });
+
+test("POST /api/transcribe maps upstream 401 to HTTP 502 with raw upstream error message", async () => {
+  const kv = createMockKv();
+  const env = createEnv(kv);
+  const auth = { Authorization: "Bearer secret-token-123", "Content-Type": "application/json" };
+
+  const settings = createEmptySettings();
+  settings.sources.single.groq = {
+    endpoint: "https://api.groq.com/openai/v1/audio/transcriptions",
+    key: "gsk_bad",
+    model: "whisper-large-v3",
+    lang: "auto",
+  };
+
+  await worker.fetch(
+    new Request("https://example.com/api/settings", {
+      method: "PUT",
+      headers: auth,
+      body: JSON.stringify({ settings }),
+    }),
+    env,
+  );
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ error: { message: "Invalid API Key" } }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    });
+
+  try {
+    const form = new FormData();
+    form.append("file", new File([new Uint8Array([1, 2, 3])], "test.wav", { type: "audio/wav" }));
+    form.append("provider", "groq");
+    form.append("timestamps", "0");
+    form.append("useVocab", "0");
+
+    const res = await worker.fetch(
+      new Request("https://example.com/api/transcribe", {
+        method: "POST",
+        headers: { Authorization: "Bearer secret-token-123" },
+        body: form,
+      }),
+      env,
+    );
+    assert.equal(res.status, 502);
+    const body = (await res.json()) as { ok: boolean; code: string; message: string };
+    assert.equal(body.ok, false);
+    assert.equal(body.code, "auth");
+    assert.equal(body.message, "401\nInvalid API Key");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

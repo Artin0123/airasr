@@ -11,6 +11,7 @@ import {
   rmsToMeterPercent,
 } from "../audio-wav";
 import { Select } from "./Select";
+import { TextToolbar } from "./TextToolbar";
 
 const PROVIDER_OPTIONS = [
   { value: "groq", label: "groq" },
@@ -20,7 +21,6 @@ const PROVIDER_OPTIONS = [
 
 interface TranscribePageProps {
   settings: Settings;
-  onNotify: (message: string, kind?: "info" | "success" | "error") => void;
 }
 
 const LS_SOURCE = "airasr_source";
@@ -34,6 +34,11 @@ const TAIL_SECONDS = 0.5;
 
 function clampDisplaySeconds(elapsedSeconds: number, maxSeconds: number): number {
   return Math.min(Math.max(0, Math.floor(elapsedSeconds)), maxSeconds);
+}
+
+function formatElapsed(ms: number): string {
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(2)}s`;
 }
 
 function isSingleProvider(value: string | null | undefined): value is SingleProvider {
@@ -51,7 +56,7 @@ function formatClock(sec: number): string {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }
 
-export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
+export function TranscribePage({ settings }: TranscribePageProps) {
   const [source, setSource] = useState<SingleProvider>(readStoredProvider);
   const [usePolish, setUsePolish] = useState<boolean>(
     () => localStorage.getItem(LS_USE_POLISH) === "1",
@@ -80,6 +85,7 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
   // 結果區
   const [resultText, setResultText] = useState("");
   const [originalText, setOriginalText] = useState("");
+  const [lastElapsedMs, setLastElapsedMs] = useState<number | null>(null);
 
   const recorderRef = useRef<MicRecorder | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -129,15 +135,24 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
 
     try {
       const recorded = await recorder.stop();
+      const sourceCfg = settings.sources.single[source];
+      if (!sourceCfg.endpoint.trim() || !sourceCfg.key.trim() || !sourceCfg.model.trim()) {
+        setLastElapsedMs(null);
+        setResultText(`尚未完整設定 ${source} 轉寫來源`);
+        return;
+      }
       if (recorded.durationSeconds < MIN_RECORD_SECONDS) {
-        onNotify("錄音時間過短，未送出轉寫");
+        setLastElapsedMs(null);
+        setResultText("錄音時間過短，未送出轉寫");
         return;
       }
       if (recorded.peak < MIN_RECORD_PEAK) {
-        onNotify("未偵測到聲音，未送出轉寫");
+        setLastElapsedMs(null);
+        setResultText("未偵測到聲音，未送出轉寫");
         return;
       }
 
+      const startedAt = Date.now();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
 
@@ -157,10 +172,11 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
       }
 
       setTranscriptOutput(finalText);
-      onNotify(`轉寫完成（${res.elapsed}s）`, "success");
+      setLastElapsedMs(Date.now() - startedAt);
     } catch (err) {
+      setLastElapsedMs(null);
       if (err instanceof DOMException && err.name === "AbortError") {
-        onNotify("已取消單次錄音轉寫");
+        // 使用者主動取消
       } else if (err instanceof ApiError) {
         setResultText(err.message);
       } else {
@@ -272,7 +288,8 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
       setMicLevel(0);
       setRecSeconds(0);
       setMicTestState("idle");
-      onNotify("麥克風測試失敗，請確認權限", "error");
+      setLastElapsedMs(null);
+      setResultText("麥克風測試失敗，請確認權限");
     }
   };
 
@@ -285,9 +302,11 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
   const handleFileTranscribe = async () => {
     if (!selectedFile || busy) return;
 
+    const startedAt = Date.now();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setFileRunning(true);
+    setLastElapsedMs(null);
     setFileProgress("準備音訊中...");
 
     const outputs: string[] = [];
@@ -320,33 +339,28 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
       }
 
       setFileProgress("已完成");
-      onNotify("音檔轉寫完成", "success");
+      setLastElapsedMs(Date.now() - startedAt);
     } catch (err) {
+      setLastElapsedMs(null);
       if (err instanceof DOMException && err.name === "AbortError") {
         setFileProgress("已取消");
       } else if (err instanceof ApiError) {
-        if (outputs.length === 0) setResultText(err.message);
-        else onNotify(err.message, "error");
+        setResultText(
+          outputs.length === 0
+            ? err.message
+            : `${outputs.filter(Boolean).join("\n")}\n\n${err.message}`,
+        );
         setFileProgress("失敗");
       } else {
         const msg = "音檔解碼或轉寫失敗，請確認檔案格式是否受瀏覽器支援。";
-        if (outputs.length === 0) setResultText(msg);
-        else onNotify(msg, "error");
+        setResultText(
+          outputs.length === 0 ? msg : `${outputs.filter(Boolean).join("\n")}\n\n${msg}`,
+        );
         setFileProgress("失敗");
       }
     } finally {
       abortRef.current = null;
       setFileRunning(false);
-    }
-  };
-
-  const handleCopy = async () => {
-    if (!resultText) return;
-    try {
-      await navigator.clipboard.writeText(resultText);
-      onNotify("已複製到剪貼簿", "success");
-    } catch {
-      onNotify("複製失敗，請手動選取複製", "error");
     }
   };
 
@@ -572,30 +586,24 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
 
       <section class="card">
         <div class="card-header">
-          <div class="row">
+          <div class="row result-title-row">
             <h2 class="card-title">轉寫結果</h2>
-            {resultText && <span class="hint-text">{resultText.length} 字</span>}
+            {lastElapsedMs !== null && (
+              <span class="result-meta">{formatElapsed(lastElapsedMs)}</span>
+            )}
           </div>
-          <div class="row">
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              disabled={resultText === originalText}
-              onClick={() => setResultText(originalText)}
-            >
-              還原
-            </button>
-            <button
-              type="button"
-              class="btn btn-ghost btn-sm"
-              disabled={!resultText}
-              onClick={() => setResultText("")}
-            >
-              清空
-            </button>
-            <button type="button" class="btn btn-sm" disabled={!resultText} onClick={handleCopy}>
-              複製
-            </button>
+          <div class="row result-actions">
+            {resultText && <span class="result-meta">{resultText.length} 字</span>}
+            <TextToolbar
+              canRestore={resultText !== originalText}
+              canClear={Boolean(resultText)}
+              copyText={resultText}
+              onRestore={() => setResultText(originalText)}
+              onClear={() => {
+                setResultText("");
+                setLastElapsedMs(null);
+              }}
+            />
           </div>
         </div>
         <textarea

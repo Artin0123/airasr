@@ -1,9 +1,8 @@
 import { render } from "preact";
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { createEmptySettings, type Settings } from "../shared/types";
 import { ApiError, fetchSettings, logout } from "./api";
 import { SettingsPage } from "./components/SettingsPage";
-import { Toast, type ToastState } from "./components/Toast";
 import { TranscribePage } from "./components/TranscribePage";
 
 type PageKey = "transcribe" | "settings";
@@ -12,16 +11,7 @@ function App() {
   const [page, setPage] = useState<PageKey>("transcribe");
   const [settings, setSettings] = useState<Settings>(() => createEmptySettings());
   const [loading, setLoading] = useState(true);
-  const [toast, setToast] = useState<ToastState | null>(null);
-  const toastTimerRef = useRef<number | null>(null);
-
-  const notify = useCallback((message: string, kind: "info" | "success" | "error" = "info") => {
-    setToast({ message, kind });
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-    }, 2800);
-  }, []);
+  const [loadError, setLoadError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -31,11 +21,7 @@ function App() {
       })
       .catch((err) => {
         if (!active) return;
-        if (err instanceof ApiError) {
-          notify(err.message, "error");
-        } else {
-          notify("無法讀取雲端設定", "error");
-        }
+        setLoadError(err instanceof ApiError ? err.message : "無法讀取雲端設定");
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -43,9 +29,8 @@ function App() {
 
     return () => {
       active = false;
-      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
-  }, [notify]);
+  }, []);
 
   return (
     <div class="app-shell">
@@ -81,17 +66,16 @@ function App() {
 
       <div class="app-scroll">
         <main class="main-content">
+          {loadError && <div class="warn-box">{loadError}</div>}
           {loading ? (
             <div class="hint-text">載入中...</div>
           ) : page === "transcribe" ? (
-            <TranscribePage settings={settings} onNotify={notify} />
+            <TranscribePage settings={settings} />
           ) : (
-            <SettingsPage settings={settings} onSaved={setSettings} onNotify={notify} />
+            <SettingsPage settings={settings} onSaved={setSettings} />
           )}
         </main>
       </div>
-
-      <Toast toast={toast} />
     </div>
   );
 }

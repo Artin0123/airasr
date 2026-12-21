@@ -155,8 +155,10 @@ export function createApp(): Hono<{ Bindings: Env }> {
       return c.json({ ok: true, ...result });
     } catch (err) {
       if (err instanceof ProviderError) {
+        // HTTP 401 保留給 airasr 本身登入驗證，避免上游金鑰錯誤把前端踢回 /login.html
+        const rawStatus = err.status === 401 ? 502 : err.status;
         const status = (
-          err.status >= 400 && err.status < 600 ? err.status : 502
+          rawStatus >= 400 && rawStatus < 600 ? rawStatus : 502
         ) as ContentfulStatusCode;
         return c.json(errorJson(err.code, err.message), status);
       }

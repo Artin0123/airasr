@@ -11,6 +11,7 @@ import { parseVocab, parseVocabInput } from "../../shared/vocab";
 import { ApiError, saveSettings } from "../api";
 import { SecretInput } from "./SecretInput";
 import { Select } from "./Select";
+import { TextToolbar } from "./TextToolbar";
 
 const GOOGLE_LANG_OPTIONS = [
   { value: "auto", label: "自動偵測" },
@@ -33,7 +34,6 @@ const GOOGLE_VARIANT_OPTIONS = [
 interface SettingsPageProps {
   settings: Settings;
   onSaved: (next: Settings) => void;
-  onNotify: (message: string, kind?: "info" | "success" | "error") => void;
 }
 
 type TabKey = "sources" | "polish" | "vocab";
@@ -74,7 +74,7 @@ function cloneSettings(s: Settings): Settings {
   return JSON.parse(JSON.stringify(s)) as Settings;
 }
 
-export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps) {
+export function SettingsPage({ settings, onSaved }: SettingsPageProps) {
   const [tab, setTab] = useState<TabKey>("sources");
   const [sourceTab, setSourceTab] = useState<SourceKey>("groq");
   const [draft, setDraft] = useState<Settings>(() => cloneSettings(settings));
@@ -83,6 +83,7 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
   );
   const [saving, setSaving] = useState(false);
   const [cooldown, setCooldown] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const cooldownTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -101,21 +102,17 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
   const handleSave = async () => {
     if (!dirty || saving || cooldown) return;
     setSaving(true);
+    setSaveError("");
     try {
       const res = await saveSettings(draft);
       onSaved(res.settings);
-      onNotify(res.written ? "設定已儲存至雲端" : "設定無變更，略過寫入", "success");
 
       setCooldown(true);
       cooldownTimerRef.current = window.setTimeout(() => {
         setCooldown(false);
       }, 2000);
     } catch (err) {
-      if (err instanceof ApiError) {
-        onNotify(err.message, "error");
-      } else {
-        onNotify("儲存失敗，請稍後再試", "error");
-      }
+      setSaveError(err instanceof ApiError ? err.message : "儲存失敗，請稍後再試");
     } finally {
       setSaving(false);
     }
@@ -184,15 +181,6 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
     setVocabInput(next.join(", "));
   };
 
-  const handleCopyPrompt = async () => {
-    if (!draft.polish.prompt) return;
-    try {
-      await navigator.clipboard.writeText(draft.polish.prompt);
-      onNotify("已複製到剪貼簿", "success");
-    } catch {
-      onNotify("複製失敗，請手動選取複製", "error");
-    }
-  };
   const isRealtime = sourceTab === "google_live";
   const currentSource = isRealtime
     ? draft.sources.realtime.google
@@ -356,32 +344,13 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
             <div class="field">
               <div class="field-header">
                 <label for="polish-prompt">潤飾提示詞</label>
-                <div class="row">
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    disabled={draft.polish.prompt === DEFAULT_POLISH_PROMPT}
-                    onClick={() => updatePolish({ prompt: DEFAULT_POLISH_PROMPT })}
-                  >
-                    還原
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-ghost btn-sm"
-                    disabled={!draft.polish.prompt}
-                    onClick={() => updatePolish({ prompt: "" })}
-                  >
-                    清空
-                  </button>
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    disabled={!draft.polish.prompt}
-                    onClick={handleCopyPrompt}
-                  >
-                    複製
-                  </button>
-                </div>
+                <TextToolbar
+                  canRestore={draft.polish.prompt !== DEFAULT_POLISH_PROMPT}
+                  canClear={Boolean(draft.polish.prompt)}
+                  copyText={draft.polish.prompt}
+                  onRestore={() => updatePolish({ prompt: DEFAULT_POLISH_PROMPT })}
+                  onClear={() => updatePolish({ prompt: "" })}
+                />
               </div>
               <textarea
                 id="polish-prompt"
@@ -455,8 +424,8 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
           {saving ? "儲存中..." : cooldown ? "已儲存" : "儲存設定"}
         </button>
 
-        <span class={`save-status${dirty ? " dirty" : ""}`}>
-          {dirty ? "有未儲存變更" : "已同步"}
+        <span class={`save-status${saveError ? " error" : dirty ? " dirty" : ""}`}>
+          {saveError || (dirty ? "有未儲存變更" : "已同步")}
         </span>
       </div>
     </div>

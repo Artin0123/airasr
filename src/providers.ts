@@ -25,14 +25,43 @@ export function mapHttpStatusToErrorCode(status: number): ErrorCode {
   return "server";
 }
 
-function errorMessageForCode(code: ErrorCode, detail?: string): string {
+function extractUpstreamError(rawText: string): string {
+  const trimmed = rawText.trim();
+  if (!trimmed) return "";
+  try {
+    const raw = JSON.parse(trimmed) as unknown;
+    const parsed = (Array.isArray(raw) ? raw[0] : raw) as {
+      error?: string | { message?: string };
+      message?: string;
+      detail?: string | { msg?: string }[];
+    } | null;
+    if (!parsed || typeof parsed !== "object") return trimmed.slice(0, 2000);
+    if (typeof parsed.error === "string" && parsed.error.trim()) return parsed.error.trim();
+    if (
+      parsed.error &&
+      typeof parsed.error === "object" &&
+      typeof parsed.error.message === "string" &&
+      parsed.error.message.trim()
+    ) {
+      return parsed.error.message.trim();
+    }
+    if (typeof parsed.message === "string" && parsed.message.trim()) return parsed.message.trim();
+    if (typeof parsed.detail === "string" && parsed.detail.trim()) return parsed.detail.trim();
+    if (
+      Array.isArray(parsed.detail) &&
+      typeof parsed.detail[0]?.msg === "string" &&
+      parsed.detail[0].msg.trim()
+    ) {
+      return parsed.detail[0].msg.trim();
+    }
+  } catch {
+    // 非 JSON 時直接使用原始純文字
+  }
+  return trimmed.slice(0, 2000);
+}
+
+function errorMessageForCode(code: ErrorCode): string {
   switch (code) {
-    case "auth":
-      return "金鑰無效或無權限";
-    case "rate_limit":
-      return "服務忙碌（429），請稍後再試";
-    case "bad_request":
-      return detail ? `請求格式錯誤：${detail}` : "請求參數或音訊格式錯誤";
     case "timeout":
       return "連線逾時，請稍後再試";
     case "network":
@@ -40,14 +69,14 @@ function errorMessageForCode(code: ErrorCode, detail?: string): string {
     case "no_source":
       return "尚未設定轉寫來源";
     default:
-      return detail ? `上游服務錯誤：${detail}` : "上游服務發生錯誤";
+      return "上游服務發生錯誤";
   }
 }
 
 async function fetchWithTimeout(
   url: string,
   init: RequestInit,
-  timeoutMs = 120_000,
+  timeoutMs = 20_000,
 ): Promise<Response> {
   try {
     return await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
@@ -64,11 +93,12 @@ async function ensureOkOrThrow(res: Response): Promise<void> {
   const code = mapHttpStatusToErrorCode(res.status);
   let detail = "";
   try {
-    detail = (await res.text()).slice(0, 200);
+    detail = extractUpstreamError(await res.text());
   } catch {
     detail = "";
   }
-  throw new ProviderError(code, errorMessageForCode(code, detail), res.status);
+  const message = detail ? `${res.status}\n${detail}` : String(res.status);
+  throw new ProviderError(code, message, res.status);
 }
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {

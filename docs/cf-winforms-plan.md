@@ -35,7 +35,7 @@ frontend/                       # Preact + TSX 前端
     SettingsPage.tsx            # 設定頁（轉寫來源、後處理來源、詞彙表、手動儲存與 2 秒冷卻）
     SecretInput.tsx             # 遮罩金鑰輸入與顯示切換元件
     Select.tsx                  # 統一深色下拉選單元件
-    Toast.tsx                   # 輕量提示元件
+    TextToolbar.tsx             # 還原／清空／複製圖示工具列元件
 public/
   index.html                    # 主應用入口（由 _worker.js 驗證 Cookie，未登入 302 至 /login.html）
   login.html                    # 獨立登入頁（送出 POST /api/login 後跳轉 /）

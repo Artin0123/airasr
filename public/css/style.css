@@ -352,7 +352,23 @@ input[type="radio"]:hover:not(:disabled) {
 }
 
 .result-textarea {
-  min-height: 280px;
+  height: 300px;
+  resize: none;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+
+.result-title-row {
+  gap: 12px;
+}
+
+.result-actions {
+  gap: 12px;
+}
+
+.result-meta {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
 }
 
 .input:focus,
@@ -549,6 +565,19 @@ input[type="radio"]:hover:not(:disabled) {
 
 .mic-test-btn {
   min-width: 98px;
+}
+
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+}
+
+.icon-btn.copied,
+.icon-btn.copied:disabled {
+  color: var(--success);
+  border-color: rgba(45, 212, 191, 0.45);
+  opacity: 1;
 }
 
 /* Switches & Segmented Controls */
@@ -783,6 +812,10 @@ input[type="radio"]:hover:not(:disabled) {
   color: var(--accent);
 }
 
+.save-status.error {
+  color: var(--danger);
+}
+
 .hint-text {
   color: var(--muted);
 }
@@ -841,30 +874,6 @@ input[type="radio"]:hover:not(:disabled) {
 
 .vocab-empty {
   margin-top: 12px;
-}
-
-/* Toast */
-.toast {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  color: var(--text);
-  padding: 10px 14px;
-  border-radius: 6px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  z-index: 999;
-}
-
-.toast.error {
-  border-color: rgba(239, 83, 80, 0.65);
-  color: #ff9e9b;
-}
-
-.toast.success {
-  border-color: rgba(63, 185, 80, 0.65);
-  color: #8ce99a;
 }
 
 .hidden {
