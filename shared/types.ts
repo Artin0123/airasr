@@ -3,13 +3,7 @@ export type RealtimeProvider = "google";
 export type GoogleVariant = "verbatim" | "smart";
 
 export type ErrorCode =
-  | "auth"
-  | "bad_request"
-  | "no_source"
-  | "rate_limit"
-  | "timeout"
-  | "network"
-  | "server";
+  "auth" | "bad_request" | "no_source" | "rate_limit" | "timeout" | "network" | "server";
 
 export interface SingleSourceBase {
   endpoint: string;
@@ -67,8 +61,7 @@ export type ApiOkResponse<T extends Record<string, unknown> = Record<string, nev
 } & T;
 
 export type ApiResponse<T extends Record<string, unknown> = Record<string, never>> =
-  | ApiOkResponse<T>
-  | ApiErrorResponse;
+  ApiOkResponse<T> | ApiErrorResponse;
 
 export const DEFAULT_ENDPOINTS = {
   groq: "https://api.groq.com/openai/v1/audio/transcriptions",
