@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { GoogleVariant, Settings, SingleProvider } from "../../shared/types";
+import {
+  DEFAULT_ENDPOINTS,
+  DEFAULT_MODELS,
+  DEFAULT_POLISH_PROMPT,
+  type GoogleVariant,
+  type Settings,
+  type SingleProvider,
+} from "../../shared/types";
 import { parseVocab, parseVocabInput } from "../../shared/vocab";
 import { ApiError, saveSettings } from "../api";
 import { SecretInput } from "./SecretInput";
@@ -40,15 +47,36 @@ const SOURCE_TABS: readonly { key: SourceKey; label: string }[] = [
   { key: "google_live", label: "google 即時" },
 ];
 
+const SOURCE_HINTS: Record<SourceKey, { endpoint: string; key: string; model: string }> = {
+  groq: {
+    endpoint: DEFAULT_ENDPOINTS.groq,
+    key: "gsk_...",
+    model: DEFAULT_MODELS.groq,
+  },
+  google: {
+    endpoint: DEFAULT_ENDPOINTS.google,
+    key: "AIzaSy...",
+    model: DEFAULT_MODELS.google,
+  },
+  mistral: {
+    endpoint: DEFAULT_ENDPOINTS.mistral,
+    key: "mstrl_...",
+    model: DEFAULT_MODELS.mistral,
+  },
+  google_live: {
+    endpoint: DEFAULT_ENDPOINTS.google_live,
+    key: "AIzaSy...",
+    model: DEFAULT_MODELS.google_live,
+  },
+};
+
 function cloneSettings(s: Settings): Settings {
   return JSON.parse(JSON.stringify(s)) as Settings;
 }
 
 export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps) {
   const [tab, setTab] = useState<TabKey>("sources");
-  const [sourceTab, setSourceTab] = useState<SourceKey>(
-    () => (settings.activeSingle || "groq") as SourceKey,
-  );
+  const [sourceTab, setSourceTab] = useState<SourceKey>("groq");
   const [draft, setDraft] = useState<Settings>(() => cloneSettings(settings));
   const [vocabInput, setVocabInput] = useState<string>(() =>
     parseVocab(settings.vocab.text).join(", "),
@@ -156,14 +184,20 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
     setVocabInput(next.join(", "));
   };
 
-  const handleDiscard = () => {
-    setDraft(cloneSettings(settings));
-    setVocabInput(parseVocab(settings.vocab.text).join(", "));
+  const handleCopyPrompt = async () => {
+    if (!draft.polish.prompt) return;
+    try {
+      await navigator.clipboard.writeText(draft.polish.prompt);
+      onNotify("已複製到剪貼簿", "success");
+    } catch {
+      onNotify("複製失敗，請手動選取複製", "error");
+    }
   };
   const isRealtime = sourceTab === "google_live";
   const currentSource = isRealtime
     ? draft.sources.realtime.google
     : draft.sources.single[sourceTab];
+  const currentHints = SOURCE_HINTS[sourceTab];
   const langOptions =
     sourceTab === "google" || isRealtime ? GOOGLE_LANG_OPTIONS : WHISPER_LANG_OPTIONS;
 
@@ -213,34 +247,20 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
                   onClick={() => setSourceTab(item.key)}
                 >
                   {item.label}
-                  {item.key !== "google_live" && draft.activeSingle === item.key && (
-                    <span class="status-dot accent" aria-hidden="true" title="使用中" />
-                  )}
                 </button>
               ))}
             </div>
 
-            {!isRealtime ? (
-              <label class="switch-row">
-                <input
-                  type="radio"
-                  name="activeSingle"
-                  checked={draft.activeSingle === sourceTab}
-                  onChange={() => setDraft((p) => ({ ...p, activeSingle: sourceTab }))}
-                />
-                <span>設為目前來源</span>
-              </label>
-            ) : (
-              <span class="tag">客戶端即時專用</span>
-            )}
+            {isRealtime && <span class="tag">客戶端即時專用</span>}
           </div>
 
           <div class="form-stack">
             <div class="field">
-              <label for="src-endpoint">{isRealtime ? "WSS 端點" : "請求端點"}</label>
+              <label for="src-endpoint">請求端點</label>
               <input
                 id="src-endpoint"
                 class="input"
+                placeholder={currentHints.endpoint}
                 value={currentSource.endpoint}
                 onInput={(e) => updateCurrentSource({ endpoint: e.currentTarget.value })}
               />
@@ -250,6 +270,7 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
               <label for="src-key">API Key</label>
               <SecretInput
                 id="src-key"
+                placeholder={currentHints.key}
                 value={currentSource.key}
                 onInput={(key) => updateCurrentSource({ key })}
               />
@@ -261,15 +282,14 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
                 <input
                   id="src-model"
                   class="input"
+                  placeholder={currentHints.model}
                   value={currentSource.model}
                   onInput={(e) => updateCurrentSource({ model: e.currentTarget.value })}
                 />
               </div>
 
               <div class="field">
-                <label for="src-lang">
-                  {sourceTab === "mistral" ? "語言（混雜建議 en）" : "語言"}
-                </label>
+                <label for="src-lang">語言</label>
                 <Select
                   id="src-lang"
                   value={currentSource.lang}
@@ -297,45 +317,77 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
       {tab === "polish" && (
         <section class="card">
           <div class="form-stack">
-            <div class="grid-2">
-              <div class="field">
-                <label for="polish-endpoint">
-                  Base URL（OpenAI 相容，自動附加 /chat/completions）
-                </label>
-                <input
-                  id="polish-endpoint"
-                  class="input"
-                  value={draft.polish.endpoint}
-                  onInput={(e) => updatePolish({ endpoint: e.currentTarget.value })}
-                />
-              </div>
+            <div class="field">
+              <label for="polish-endpoint">
+                Base URL（OpenAI 相容，自動附加 /chat/completions）
+              </label>
+              <input
+                id="polish-endpoint"
+                class="input"
+                placeholder="https://api.openai.com/v1"
+                value={draft.polish.endpoint}
+                onInput={(e) => updatePolish({ endpoint: e.currentTarget.value })}
+              />
+            </div>
 
+            <div class="grid-2">
               <div class="field">
                 <label for="polish-model">模型</label>
                 <input
                   id="polish-model"
                   class="input"
+                  placeholder="gpt-4o-mini"
                   value={draft.polish.model}
                   onInput={(e) => updatePolish({ model: e.currentTarget.value })}
+                />
+              </div>
+
+              <div class="field">
+                <label for="polish-key">API Key</label>
+                <SecretInput
+                  id="polish-key"
+                  placeholder="sk-..."
+                  value={draft.polish.key}
+                  onInput={(key) => updatePolish({ key })}
                 />
               </div>
             </div>
 
             <div class="field">
-              <label for="polish-key">API Key</label>
-              <SecretInput
-                id="polish-key"
-                value={draft.polish.key}
-                onInput={(key) => updatePolish({ key })}
-              />
-            </div>
-
-            <div class="field">
-              <label for="polish-prompt">潤飾提示詞</label>
+              <div class="field-header">
+                <label for="polish-prompt">潤飾提示詞</label>
+                <div class="row">
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    disabled={draft.polish.prompt === DEFAULT_POLISH_PROMPT}
+                    onClick={() => updatePolish({ prompt: DEFAULT_POLISH_PROMPT })}
+                  >
+                    還原
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    disabled={!draft.polish.prompt}
+                    onClick={() => updatePolish({ prompt: "" })}
+                  >
+                    清空
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    disabled={!draft.polish.prompt}
+                    onClick={handleCopyPrompt}
+                  >
+                    複製
+                  </button>
+                </div>
+              </div>
               <textarea
                 id="polish-prompt"
                 class="textarea"
                 rows={6}
+                placeholder={DEFAULT_POLISH_PROMPT}
                 value={draft.polish.prompt}
                 onInput={(e) => updatePolish({ prompt: e.currentTarget.value })}
               />
@@ -350,10 +402,6 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
             <span class="hint-text">以「, 」分隔多個詞彙</span>
             <span class="hint-text">有效詞數：{vocabCount}</span>
           </div>
-
-          {draft.activeSingle === "google" && (
-            <div class="warn-box">Google 單次在音檔轉寫同時開啟時間戳時，會略過詞彙參數。</div>
-          )}
 
           <div class="field">
             <input
@@ -396,25 +444,20 @@ export function SettingsPage({ settings, onSaved, onNotify }: SettingsPageProps)
         </section>
       )}
 
+      {/* D11：不另設連線測試 API，直接以實際轉寫／聽寫回應驗證連線與金鑰 */}
       <div class="save-bar">
+        <button
+          type="button"
+          class="btn btn-primary"
+          disabled={!dirty || saving || cooldown}
+          onClick={handleSave}
+        >
+          {saving ? "儲存中..." : cooldown ? "已儲存" : "儲存設定"}
+        </button>
+
         <span class={`save-status${dirty ? " dirty" : ""}`}>
           {dirty ? "有未儲存變更" : "已同步"}
         </span>
-        <div class="row">
-          {dirty && (
-            <button type="button" class="btn btn-ghost" disabled={saving} onClick={handleDiscard}>
-              放棄
-            </button>
-          )}
-          <button
-            type="button"
-            class="btn btn-primary"
-            disabled={!dirty || saving || cooldown}
-            onClick={handleSave}
-          >
-            {saving ? "儲存中..." : cooldown ? "已儲存" : "儲存設定"}
-          </button>
-        </div>
       </div>
     </div>
   );

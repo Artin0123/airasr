@@ -1,8 +1,12 @@
 const TARGET_SAMPLE_RATE = 16_000;
-const DIRECT_MAX_BYTES = 18 * 1024 * 1024;
+const DIRECT_MAX_BYTES = 12 * 1024 * 1024;
 const DIRECT_EXTENSIONS = new Set([".mp3", ".wav", ".m4a", ".ogg", ".flac"]);
-const CHUNK_SECONDS = 600;
-const SEARCH_RADIUS_SECONDS = 60;
+const MAX_CHUNK_SECONDS = 360;
+const SEARCH_SECONDS = 60;
+const FRAME_MS = 20;
+const QUIET_WINDOWS_MS = [500, 300, 150] as const;
+const QUIET_DB = -40;
+const FLOOR_DB = -100;
 
 export function getFileExtension(name: string): string {
   const idx = name.lastIndexOf(".");
@@ -59,48 +63,117 @@ export async function resampleTo16kMono(audioBuffer: AudioBuffer): Promise<Float
   return rendered.getChannelData(0);
 }
 
-function findSilenceCutSample(samples: Float32Array, targetSample: number): number {
-  const frameLen = Math.floor(TARGET_SAMPLE_RATE * 0.02); // 20 ms = 320 samples
-  const windowFrames = 25; // 500 ms = 25 frames
-  const radiusSamples = SEARCH_RADIUS_SECONDS * TARGET_SAMPLE_RATE;
-
-  const startSample = Math.max(frameLen, targetSample - radiusSamples);
-  const endSample = Math.min(samples.length - frameLen, targetSample + radiusSamples);
-  if (endSample - startSample < frameLen * windowFrames) {
-    return targetSample;
-  }
-
-  const numFrames = Math.floor((endSample - startSample) / frameLen);
-  const frameEnergies = new Float32Array(numFrames);
-
-  for (let f = 0; f < numFrames; f++) {
-    const base = startSample + f * frameLen;
+function computeFrameDb(
+  samples: Float32Array,
+  startSample: number,
+  frameCount: number,
+  frameSamples: number,
+): number[] {
+  const values = new Array<number>(frameCount);
+  for (let f = 0; f < frameCount; f++) {
+    const base = startSample + f * frameSamples;
     let sumSq = 0;
-    for (let i = 0; i < frameLen; i++) {
+    for (let i = 0; i < frameSamples; i++) {
       const s = samples[base + i];
       sumSq += s * s;
     }
-    frameEnergies[f] = sumSq / frameLen;
+    const rms = Math.sqrt(sumSq / frameSamples);
+    values[f] = rms > 0 ? 20 * Math.log10(rms) : FLOOR_DB;
   }
+  return values;
+}
 
-  let bestWindowStart = 0;
-  let lowestMaxEnergy = Number.POSITIVE_INFINITY;
+function slidingMax(values: number[], width: number): number[] {
+  const queue: number[] = [];
+  let head = 0;
+  const result: number[] = [];
+  for (let i = 0; i < values.length; i++) {
+    while (queue.length > head && values[queue[queue.length - 1]] <= values[i]) {
+      queue.pop();
+    }
+    queue.push(i);
+    if (queue[head] <= i - width) {
+      head++;
+    }
+    if (i >= width - 1) {
+      result.push(values[queue[head]]);
+    }
+  }
+  return result;
+}
 
-  for (let w = 0; w <= numFrames - windowFrames; w++) {
-    let maxInWindow = 0;
-    for (let k = 0; k < windowFrames; k++) {
-      if (frameEnergies[w + k] > maxInWindow) {
-        maxInWindow = frameEnergies[w + k];
+function findQuietCut(
+  samples: Float32Array,
+  target: number,
+  sampleRate: number,
+  earliest: number,
+  latest: number,
+): number {
+  const lo = Math.max(Math.floor(earliest), Math.floor(target - SEARCH_SECONDS * sampleRate), 0);
+  const hi = Math.min(Math.floor(target), Math.floor(latest), samples.length);
+  if (hi <= lo) return target;
+
+  const frameSamples = Math.max(1, Math.floor((sampleRate * FRAME_MS) / 1000));
+  const frameCount = Math.floor((hi - lo) / frameSamples);
+  if (frameCount <= 0) return target;
+
+  const db = computeFrameDb(samples, lo, frameCount, frameSamples);
+  for (const windowMs of QUIET_WINDOWS_MS) {
+    const windowFrames = Math.max(1, Math.floor(windowMs / FRAME_MS));
+    if (db.length < windowFrames) continue;
+    const scores = slidingMax(db, windowFrames);
+    let bestIdx = 0;
+    let bestScore = scores[0];
+    for (let i = 1; i < scores.length; i++) {
+      // 同分時選較後面的切點，讓各塊更接近等分目標位置
+      if (scores[i] <= bestScore) {
+        bestScore = scores[i];
+        bestIdx = i;
       }
     }
-    if (maxInWindow < lowestMaxEnergy) {
-      lowestMaxEnergy = maxInWindow;
-      bestWindowStart = w;
+    if (bestScore <= QUIET_DB) {
+      return lo + (bestIdx + windowFrames / 2) * frameSamples;
     }
   }
+  return target;
+}
 
-  const bestCenterFrame = bestWindowStart + Math.floor(windowFrames / 2);
-  return startSample + bestCenterFrame * frameLen;
+export interface SampleRange {
+  startSample: number;
+  endSample: number;
+}
+
+export function splitSamplesToRanges(
+  samples: Float32Array,
+  sampleRate = TARGET_SAMPLE_RATE,
+  maxChunkSeconds = MAX_CHUNK_SECONDS,
+): SampleRange[] {
+  if (samples.length === 0) return [];
+  const maxChunkSamples = Math.max(1, Math.floor(maxChunkSeconds * sampleRate));
+  const count = Math.ceil(samples.length / maxChunkSamples);
+  if (count <= 1) {
+    return [{ startSample: 0, endSample: samples.length }];
+  }
+
+  const cuts: number[] = [0];
+  for (let index = 1; index < count; index++) {
+    const prevCut = cuts[cuts.length - 1];
+    const remainingChunks = count - index + 1;
+    // 動態重新等分剩餘長度，確保每一塊皆不超過 maxChunkSeconds
+    const target = prevCut + (samples.length - prevCut) / remainingChunks;
+    const remaining = count - index;
+    const earliest = Math.max(prevCut + 1, samples.length - remaining * maxChunkSamples);
+    const latest = Math.min(samples.length - remaining, prevCut + maxChunkSamples);
+    const cut = findQuietCut(samples, target, sampleRate, earliest, latest);
+    cuts.push(Math.max(prevCut + 1, Math.min(Math.round(cut), latest)));
+  }
+  cuts.push(samples.length);
+
+  const ranges: SampleRange[] = [];
+  for (let i = 0; i < cuts.length - 1; i++) {
+    ranges.push({ startSample: cuts[i], endSample: cuts[i + 1] });
+  }
+  return ranges;
 }
 
 export interface AudioChunk {
@@ -133,8 +206,9 @@ export async function prepareAudioChunks(file: File): Promise<{
 
   const durationSeconds = decoded.duration;
   const mono16k = await resampleTo16kMono(decoded);
+  const ranges = splitSamplesToRanges(mono16k, TARGET_SAMPLE_RATE, MAX_CHUNK_SECONDS);
 
-  if (durationSeconds <= CHUNK_SECONDS) {
+  if (ranges.length <= 1) {
     return {
       chunks: [{ blob: encodeWav16kMono(mono16k), name: "audio.wav", offsetSeconds: 0 }],
       durationSeconds,
@@ -142,29 +216,11 @@ export async function prepareAudioChunks(file: File): Promise<{
     };
   }
 
-  const numChunks = Math.ceil(durationSeconds / CHUNK_SECONDS);
-  const cutPoints: number[] = [0];
-
-  for (let i = 1; i < numChunks; i++) {
-    const targetSample = Math.floor((i * mono16k.length) / numChunks);
-    const cutSample = findSilenceCutSample(mono16k, targetSample);
-    if (cutSample > cutPoints[cutPoints.length - 1] + TARGET_SAMPLE_RATE) {
-      cutPoints.push(cutSample);
-    }
-  }
-  cutPoints.push(mono16k.length);
-
-  const chunks: AudioChunk[] = [];
-  for (let i = 0; i < cutPoints.length - 1; i++) {
-    const start = cutPoints[i];
-    const end = cutPoints[i + 1];
-    const slice = mono16k.subarray(start, end);
-    chunks.push({
-      blob: encodeWav16kMono(slice),
-      name: `chunk-${i + 1}.wav`,
-      offsetSeconds: start / TARGET_SAMPLE_RATE,
-    });
-  }
+  const chunks: AudioChunk[] = ranges.map((range, i) => ({
+    blob: encodeWav16kMono(mono16k.subarray(range.startSample, range.endSample)),
+    name: `chunk-${i + 1}.wav`,
+    offsetSeconds: range.startSample / TARGET_SAMPLE_RATE,
+  }));
 
   return { chunks, durationSeconds, direct: false };
 }
@@ -180,6 +236,22 @@ export function offsetTimestampLines(lines: string[], offsetSeconds: number): st
       return `[${m}:${String(s).padStart(2, "0")}]`;
     }),
   );
+}
+
+export const MIN_RECORD_SECONDS = 1.0;
+export const MIN_RECORD_PEAK = 0.001; // -60 dBFS
+
+export interface RecordedAudio {
+  blob: Blob;
+  durationSeconds: number;
+  peak: number;
+}
+
+export function rmsToMeterPercent(rms: number): number {
+  if (!Number.isFinite(rms) || rms <= 0.001) return 0;
+  const db = 20 * Math.log10(rms);
+  const normalized = (db + 52) / 42; // -52 dB .. -10 dB -> 0% .. 100%
+  return Math.max(0, Math.min(100, Math.round(normalized * 100)));
 }
 
 export class MicRecorder {
@@ -220,7 +292,7 @@ export class MicRecorder {
     this.muteGain.connect(this.ctx.destination);
   }
 
-  async stop(): Promise<Blob> {
+  async stop(): Promise<RecordedAudio> {
     const totalLength = this.buffers.reduce((acc, b) => acc + b.length, 0);
     const merged = new Float32Array(totalLength);
     let offset = 0;
@@ -232,7 +304,11 @@ export class MicRecorder {
     this.cleanup();
 
     if (merged.length === 0) {
-      return encodeWav16kMono(new Float32Array(0));
+      return {
+        blob: encodeWav16kMono(new Float32Array(0)),
+        durationSeconds: 0,
+        peak: 0,
+      };
     }
 
     const tempBuffer = new AudioBuffer({
@@ -242,7 +318,18 @@ export class MicRecorder {
     });
     tempBuffer.copyToChannel(merged, 0);
     const mono16k = await resampleTo16kMono(tempBuffer);
-    return encodeWav16kMono(mono16k);
+
+    let peak = 0;
+    for (let i = 0; i < mono16k.length; i++) {
+      const abs = Math.abs(mono16k[i]);
+      if (abs > peak) peak = abs;
+    }
+
+    return {
+      blob: encodeWav16kMono(mono16k),
+      durationSeconds: mono16k.length / TARGET_SAMPLE_RATE,
+      peak,
+    };
   }
 
   cancel(): void {

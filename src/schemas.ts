@@ -24,7 +24,6 @@ const realtimeSourceSchema = z.object({
 
 export const settingsSchema = z.object({
   updatedAt: z.number().nonnegative(),
-  activeSingle: z.enum(["", "groq", "google", "mistral"]),
   sources: z.object({
     single: z.object({
       groq: singleSourceBaseSchema,
@@ -36,14 +35,12 @@ export const settingsSchema = z.object({
     }),
   }),
   polish: z.object({
-    enabled: z.boolean(),
     endpoint: z.string(),
     key: z.string(),
     model: z.string(),
     prompt: z.string(),
   }),
   vocab: z.object({
-    enabled: z.boolean(),
     text: z.string(),
   }),
 });

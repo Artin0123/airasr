@@ -30,7 +30,6 @@ export interface RealtimeSource {
 }
 
 export interface PolishSettings {
-  enabled: boolean;
   endpoint: string;
   key: string;
   model: string;
@@ -38,13 +37,11 @@ export interface PolishSettings {
 }
 
 export interface VocabSettings {
-  enabled: boolean;
   text: string;
 }
 
 export interface Settings {
   updatedAt: number;
-  activeSingle: SingleProvider | "";
   sources: {
     single: {
       groq: SingleSourceBase;
@@ -73,29 +70,65 @@ export type ApiResponse<T extends Record<string, unknown> = Record<string, never
   | ApiOkResponse<T>
   | ApiErrorResponse;
 
+export const DEFAULT_ENDPOINTS = {
+  groq: "https://api.groq.com/openai/v1/audio/transcriptions",
+  google: "https://generativelanguage.googleapis.com/v1beta/interactions",
+  mistral: "https://api.mistral.ai/v1/audio/transcriptions",
+  google_live:
+    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent",
+} as const;
+
+export const DEFAULT_MODELS = {
+  groq: "whisper-large-v3",
+  google: "gemini-transcribe-1",
+  mistral: "voxtral-small-transcribe-3",
+  google_live: "gemini-transcribe-live-1",
+} as const;
+
+export const DEFAULT_POLISH_PROMPT =
+  "Fix punctuation, spacing, and obvious ASR typos while preserving the original wording, language, and meaning. Output only the revised text.";
+
 export function createEmptySettings(): Settings {
   return {
     updatedAt: 0,
-    activeSingle: "",
     sources: {
       single: {
-        groq: { endpoint: "", key: "", model: "", lang: "auto" },
-        google: { endpoint: "", key: "", model: "", lang: "auto", variant: "verbatim" },
-        mistral: { endpoint: "", key: "", model: "", lang: "auto" },
+        groq: {
+          endpoint: DEFAULT_ENDPOINTS.groq,
+          key: "",
+          model: DEFAULT_MODELS.groq,
+          lang: "auto",
+        },
+        google: {
+          endpoint: DEFAULT_ENDPOINTS.google,
+          key: "",
+          model: DEFAULT_MODELS.google,
+          lang: "auto",
+          variant: "verbatim",
+        },
+        mistral: {
+          endpoint: DEFAULT_ENDPOINTS.mistral,
+          key: "",
+          model: DEFAULT_MODELS.mistral,
+          lang: "auto",
+        },
       },
       realtime: {
-        google: { endpoint: "", key: "", model: "", lang: "auto" },
+        google: {
+          endpoint: DEFAULT_ENDPOINTS.google_live,
+          key: "",
+          model: DEFAULT_MODELS.google_live,
+          lang: "auto",
+        },
       },
     },
     polish: {
-      enabled: false,
       endpoint: "",
       key: "",
       model: "",
-      prompt: "",
+      prompt: DEFAULT_POLISH_PROMPT,
     },
     vocab: {
-      enabled: false,
       text: "",
     },
   };

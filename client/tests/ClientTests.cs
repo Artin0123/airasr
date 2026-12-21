@@ -84,13 +84,11 @@ namespace AirAsrClient
             Run("CloudClient.EnsureSettingsDefaults fills all null nested objects", delegate
             {
                 CloudSettings s = new CloudSettings();
-                s.activeSingle = null;
                 s.sources = null;
                 s.polish = null;
                 s.vocab = null;
 
                 CloudClient.EnsureSettingsDefaults(s);
-                Assert(s.activeSingle != null, "activeSingle");
                 Assert(s.sources != null && s.sources.single != null && s.sources.realtime != null, "sources");
                 Assert(s.sources.single.groq != null && s.sources.single.google != null && s.sources.single.mistral != null, "single providers");
                 Assert(s.sources.realtime.google != null, "realtime google");

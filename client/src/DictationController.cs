@@ -105,6 +105,16 @@ namespace AirAsrClient
             _cache = cache;
         }
 
+        private string ResolveSingleSource()
+        {
+            string local = (_config.singleSource ?? "").Trim().ToLowerInvariant();
+            if (local == "groq" || local == "google" || local == "mistral")
+            {
+                return local;
+            }
+            return "groq";
+        }
+
         private void ToggleDictation()
         {
             if (_state == State.Idle)
@@ -141,7 +151,7 @@ namespace AirAsrClient
             }
             else
             {
-                string active = _cache.settings.activeSingle;
+                string active = ResolveSingleSource();
                 SingleSourceConfig sc = Providers.GetSingleSource(_cache.settings, active);
                 if (sc == null || string.IsNullOrWhiteSpace(sc.endpoint) || string.IsNullOrWhiteSpace(sc.key) || string.IsNullOrWhiteSpace(sc.model))
                 {
@@ -232,7 +242,7 @@ namespace AirAsrClient
             }
 
             byte[] wav = AudioCapture.WrapPcmAsWav(pcm);
-            string active = _cache.settings.activeSingle;
+            string active = ResolveSingleSource();
             CloudSettings settings = _cache.settings;
             string writeMethod = _config.writeMethod;
             bool usePolish = _config.usePolish;
@@ -244,7 +254,7 @@ namespace AirAsrClient
             {
                 string err;
                 double elapsed;
-                string text = Providers.TranscribeSingle(settings, wav, useVocab, out elapsed, out err);
+                string text = Providers.TranscribeSingle(settings, active, wav, useVocab, out elapsed, out err);
 
                 if (!string.IsNullOrEmpty(text) && usePolish)
                 {

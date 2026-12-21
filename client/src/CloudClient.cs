@@ -161,7 +161,6 @@ namespace AirAsrClient
         public static void EnsureSettingsDefaults(CloudSettings s)
         {
             if (s == null) return;
-            if (s.activeSingle == null) s.activeSingle = "";
             if (s.sources == null) s.sources = new SourcesContainer();
             if (s.sources.single == null) s.sources.single = new SingleSourcesGroup();
             if (s.sources.single.groq == null) s.sources.single.groq = new SingleSourceConfig();

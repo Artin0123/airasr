@@ -6,3 +6,4 @@ client/data/
 .dev.vars
 .wrangler/
 settings-backup.json
+.env

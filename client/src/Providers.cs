@@ -60,6 +60,7 @@ namespace AirAsrClient
 
         public static string TranscribeSingle(
             CloudSettings settings,
+            string providerName,
             byte[] wavBytes,
             bool useVocab,
             out double elapsedSeconds,
@@ -74,7 +75,7 @@ namespace AirAsrClient
                 return "";
             }
 
-            string active = (settings.activeSingle ?? "").Trim().ToLowerInvariant();
+            string active = (providerName ?? "").Trim().ToLowerInvariant();
             SingleSourceConfig cfg = GetSingleSource(settings, active);
             if (cfg == null ||
                 string.IsNullOrWhiteSpace(cfg.endpoint) ||

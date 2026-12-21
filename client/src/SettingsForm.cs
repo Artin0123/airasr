@@ -48,6 +48,7 @@ namespace AirAsrClient
 
         private RadioButton _singleRadio;
         private RadioButton _realtimeRadio;
+        private ComboBox _singleSourceCombo;
         private TextBox _hotkeyBox;
         private ComboBox _writeMethodCombo;
         private CheckBox _polishCheck;
@@ -295,6 +296,19 @@ namespace AirAsrClient
             modeRow.Controls.Add(_realtimeRadio);
             AddFormRow(grid, row++, "聽寫模式", modeRow);
 
+            // 單次來源（本地儲存）
+            _singleSourceCombo = new ComboBox();
+            _singleSourceCombo.Width = S(210);
+            _singleSourceCombo.Anchor = AnchorStyles.Left;
+            _singleSourceCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+            _singleSourceCombo.FlatStyle = FlatStyle.Flat;
+            _singleSourceCombo.BackColor = SurfaceColor;
+            _singleSourceCombo.ForeColor = TextColor;
+            _singleSourceCombo.Margin = new Padding(0, S(5), 0, S(5));
+            _singleSourceCombo.Items.AddRange(new object[] { "groq", "google", "mistral" });
+            _singleSourceCombo.SelectedIndexChanged += delegate { SaveLocalConfig(); };
+            AddFormRow(grid, row++, "單次來源", _singleSourceCombo);
+
             // 快捷鍵 + 測試麥克風
             _hotkeyBox = MakeTextBox();
             _hotkeyBox.ReadOnly = true;
@@ -477,6 +491,13 @@ namespace AirAsrClient
                 _authTokenBox.Text = _config.authToken ?? "";
                 _realtimeRadio.Checked = string.Equals(_config.dictMode, "realtime", StringComparison.OrdinalIgnoreCase);
                 _singleRadio.Checked = !_realtimeRadio.Checked;
+
+                string src = _config.singleSource ?? "";
+                if (string.Equals(src, "google", StringComparison.OrdinalIgnoreCase)) _singleSourceCombo.SelectedIndex = 1;
+                else if (string.Equals(src, "mistral", StringComparison.OrdinalIgnoreCase)) _singleSourceCombo.SelectedIndex = 2;
+                else _singleSourceCombo.SelectedIndex = 0;
+                _singleSourceCombo.Enabled = _singleRadio.Checked;
+
                 _hotkeyBox.Text = string.IsNullOrWhiteSpace(_config.hotkey) ? "Right Ctrl" : _config.hotkey;
 
                 if (string.Equals(_config.writeMethod, "ctrlshiftv", StringComparison.OrdinalIgnoreCase)) _writeMethodCombo.SelectedIndex = 1;
@@ -499,6 +520,10 @@ namespace AirAsrClient
             _config.cloudUrl = _cloudUrlBox.Text.Trim();
             _config.authToken = _authTokenBox.Text.Trim();
             _config.dictMode = _realtimeRadio.Checked ? "realtime" : "single";
+            _singleSourceCombo.Enabled = _singleRadio.Checked;
+            if (_singleSourceCombo.SelectedIndex == 1) _config.singleSource = "google";
+            else if (_singleSourceCombo.SelectedIndex == 2) _config.singleSource = "mistral";
+            else _config.singleSource = "groq";
             if (_writeMethodCombo.SelectedIndex == 1) _config.writeMethod = "ctrlshiftv";
             else if (_writeMethodCombo.SelectedIndex == 2) _config.writeMethod = "shiftinsert";
             else _config.writeMethod = "ctrlv";
@@ -594,7 +619,7 @@ namespace AirAsrClient
 
             DateTime dt = LogStore.FromUnixMs(_cache.syncedAt);
 
-            string singleName = string.IsNullOrEmpty(_cache.settings.activeSingle) ? "未設定" : _cache.settings.activeSingle;
+            string singleName = string.IsNullOrWhiteSpace(_config.singleSource) ? "groq" : _config.singleSource;
             _summaryLabel.Text = string.Format("已同步 {0:MM-dd HH:mm} · 單次：{1} · 即時：google", dt, singleName);
         }
 

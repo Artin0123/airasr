@@ -200,8 +200,14 @@ export function createApp(): Hono<{ Bindings: Env }> {
   app.get("/", protectIndex);
   app.get("/index.html", protectIndex);
 
-  app.all("*", (c) => {
-    return c.env.ASSETS.fetch(c.req.raw);
+  app.all("*", async (c) => {
+    const res = await c.env.ASSETS.fetch(c.req.raw);
+    if (c.req.path.startsWith("/css/") || c.req.path.startsWith("/dist/")) {
+      const next = new Response(res.body, res);
+      next.headers.set("Cache-Control", "no-cache");
+      return next;
+    }
+    return res;
   });
 
   return app;

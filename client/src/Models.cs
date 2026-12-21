@@ -7,6 +7,7 @@ namespace AirAsrClient
         public string cloudUrl { get; set; }
         public string authToken { get; set; }
         public string dictMode { get; set; }
+        public string singleSource { get; set; }
         public string hotkey { get; set; }
         public string writeMethod { get; set; }
         public bool sound { get; set; }
@@ -20,6 +21,7 @@ namespace AirAsrClient
             cloudUrl = "";
             authToken = "";
             dictMode = "single";
+            singleSource = "groq";
             hotkey = "Right Ctrl";
             writeMethod = "ctrlv";
             sound = true;
@@ -102,7 +104,6 @@ namespace AirAsrClient
 
     public class PolishConfig
     {
-        public bool enabled { get; set; }
         public string endpoint { get; set; }
         public string key { get; set; }
         public string model { get; set; }
@@ -110,7 +111,6 @@ namespace AirAsrClient
 
         public PolishConfig()
         {
-            enabled = false;
             endpoint = "";
             key = "";
             model = "";
@@ -120,12 +120,10 @@ namespace AirAsrClient
 
     public class VocabConfig
     {
-        public bool enabled { get; set; }
         public string text { get; set; }
 
         public VocabConfig()
         {
-            enabled = false;
             text = "";
         }
     }
@@ -133,7 +131,6 @@ namespace AirAsrClient
     public class CloudSettings
     {
         public long updatedAt { get; set; }
-        public string activeSingle { get; set; }
         public SourcesContainer sources { get; set; }
         public PolishConfig polish { get; set; }
         public VocabConfig vocab { get; set; }
@@ -141,7 +138,6 @@ namespace AirAsrClient
         public CloudSettings()
         {
             updatedAt = 0;
-            activeSingle = "";
             sources = new SourcesContainer();
             polish = new PolishConfig();
             vocab = new VocabConfig();

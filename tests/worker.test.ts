@@ -102,7 +102,7 @@ test("POST /api/login sets HttpOnly cookie and grants access to / and /api/setti
     settings: ReturnType<typeof createEmptySettings>;
   };
   assert.equal(settingsJson.ok, true);
-  assert.equal(settingsJson.settings.activeSingle, "");
+  assert.equal(settingsJson.settings.sources.single.groq.lang, "auto");
 });
 
 test("PUT /api/settings skips KV write when content is unchanged", async () => {
@@ -111,7 +111,7 @@ test("PUT /api/settings skips KV write when content is unchanged", async () => {
   const auth = { Authorization: "Bearer secret-token-123", "Content-Type": "application/json" };
 
   const custom = createEmptySettings();
-  custom.activeSingle = "groq";
+  custom.sources.single.groq.model = "whisper-large-v3-turbo";
 
   const put1 = await worker.fetch(
     new Request("https://example.com/api/settings", {
@@ -206,7 +206,7 @@ test("POST /api/transcribe enforces google mutual exclusion smart > timestamps >
     lang: "cmn-Hant-TW",
     variant: "smart",
   };
-  settings.vocab = { enabled: true, text: "Gemini\nKubernetes" };
+  settings.vocab = { text: "Gemini\nKubernetes" };
 
   await worker.fetch(
     new Request("https://example.com/api/settings", {
@@ -266,7 +266,6 @@ test("POST /api/polish falls back silently to original text on upstream error", 
 
   const settings = createEmptySettings();
   settings.polish = {
-    enabled: true,
     endpoint: "https://api.openai.com/v1/",
     key: "sk_test",
     model: "gpt-4o-mini",
@@ -303,7 +302,7 @@ test("POST /api/polish falls back silently to original text on upstream error", 
   }
 });
 
-test("POST /api/transcribe honors useVocab=1 even when settings.vocab.enabled is false", async () => {
+test("POST /api/transcribe honors useVocab=1 with configured vocab", async () => {
   const kv = createMockKv();
   const env = createEnv(kv);
   const auth = { Authorization: "Bearer secret-token-123", "Content-Type": "application/json" };
@@ -315,7 +314,7 @@ test("POST /api/transcribe honors useVocab=1 even when settings.vocab.enabled is
     model: "whisper-large-v3-turbo",
     lang: "zh",
   };
-  settings.vocab = { enabled: false, text: "Gemini\nKubernetes" };
+  settings.vocab = { text: "Gemini\nKubernetes" };
 
   await worker.fetch(
     new Request("https://example.com/api/settings", {
@@ -359,14 +358,13 @@ test("POST /api/transcribe honors useVocab=1 even when settings.vocab.enabled is
   }
 });
 
-test("POST /api/polish polishes when configured even if settings.polish.enabled is false", async () => {
+test("POST /api/polish polishes when configured", async () => {
   const kv = createMockKv();
   const env = createEnv(kv);
   const auth = { Authorization: "Bearer secret-token-123", "Content-Type": "application/json" };
 
   const settings = createEmptySettings();
   settings.polish = {
-    enabled: false,
     endpoint: "https://api.openai.com/v1/",
     key: "sk_test",
     model: "gpt-4o-mini",
@@ -405,4 +403,42 @@ test("POST /api/polish polishes when configured even if settings.polish.enabled 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("GET /api/settings strips legacy activeSingle and enabled fields from KV", async () => {
+  const kv = createMockKv();
+  const env = createEnv(kv);
+  const legacyPayload = {
+    ...createEmptySettings(),
+    activeSingle: "groq",
+    polish: {
+      enabled: true,
+      endpoint: "https://api.openai.com/v1",
+      key: "sk_keep",
+      model: "gpt-4o-mini",
+      prompt: "keep prompt",
+    },
+    vocab: {
+      enabled: true,
+      text: "Gemini",
+    },
+  };
+  await kv.put("settings", JSON.stringify(legacyPayload));
+
+  const res = await worker.fetch(
+    new Request("https://example.com/api/settings", {
+      headers: { Authorization: "Bearer secret-token-123" },
+    }),
+    env,
+  );
+  assert.equal(res.status, 200);
+  const body = (await res.json()) as { ok: boolean; settings: Record<string, unknown> };
+  assert.equal(body.ok, true);
+  assert.equal("activeSingle" in body.settings, false);
+  const polish = body.settings.polish as Record<string, unknown>;
+  const vocab = body.settings.vocab as Record<string, unknown>;
+  assert.equal("enabled" in polish, false);
+  assert.equal(polish.key, "sk_keep");
+  assert.equal("enabled" in vocab, false);
+  assert.equal(vocab.text, "Gemini");
 });

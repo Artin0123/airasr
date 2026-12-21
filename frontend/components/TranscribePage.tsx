@@ -3,9 +3,12 @@ import type { Settings, SingleProvider } from "../../shared/types";
 import { ApiError, polishTranscript, transcribeAudio } from "../api";
 import {
   isDirectPassThroughFile,
+  MIN_RECORD_PEAK,
+  MIN_RECORD_SECONDS,
   MicRecorder,
   offsetTimestampLines,
   prepareAudioChunks,
+  rmsToMeterPercent,
 } from "../audio-wav";
 import { Select } from "./Select";
 
@@ -15,27 +18,31 @@ const PROVIDER_OPTIONS = [
   { value: "mistral", label: "mistral" },
 ];
 
-type InputMode = "mic" | "file";
-
 interface TranscribePageProps {
   settings: Settings;
   onNotify: (message: string, kind?: "info" | "success" | "error") => void;
 }
 
-const LS_INPUT_MODE = "airasr_input_mode";
-const LS_FILE_SOURCE = "airasr_file_source";
+const LS_SOURCE = "airasr_source";
 const LS_FILE_TIMESTAMPS = "airasr_file_timestamps";
 const LS_USE_POLISH = "airasr_use_polish";
 const LS_USE_VOCAB = "airasr_use_vocab";
 const MAX_RECORD_SECONDS = 60;
+const MIC_TEST_SECONDS = 5;
+// 實際錄音比顯示上限多跑 0.5 秒，讓精確 floor 在上限秒數（0:05 / 1:00）自然停留 0.5 秒
+const TAIL_SECONDS = 0.5;
 
-function readStoredMode(): InputMode {
-  return localStorage.getItem(LS_INPUT_MODE) === "file" ? "file" : "mic";
+function clampDisplaySeconds(elapsedSeconds: number, maxSeconds: number): number {
+  return Math.min(Math.max(0, Math.floor(elapsedSeconds)), maxSeconds);
+}
+
+function isSingleProvider(value: string | null | undefined): value is SingleProvider {
+  return value === "groq" || value === "google" || value === "mistral";
 }
 
 function readStoredProvider(): SingleProvider {
-  const raw = localStorage.getItem(LS_FILE_SOURCE);
-  if (raw === "groq" || raw === "google" || raw === "mistral") return raw;
+  const raw = localStorage.getItem(LS_SOURCE);
+  if (isSingleProvider(raw)) return raw;
   return "groq";
 }
 
@@ -45,16 +52,21 @@ function formatClock(sec: number): string {
 }
 
 export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
-  const [inputMode, setInputMode] = useState<InputMode>(readStoredMode);
+  const [source, setSource] = useState<SingleProvider>(readStoredProvider);
   const [usePolish, setUsePolish] = useState<boolean>(
     () => localStorage.getItem(LS_USE_POLISH) === "1",
   );
   const [useVocab, setUseVocab] = useState<boolean>(
     () => localStorage.getItem(LS_USE_VOCAB) === "1",
   );
+  const [useTimestamps, setUseTimestamps] = useState<boolean>(
+    () => localStorage.getItem(LS_FILE_TIMESTAMPS) === "1",
+  );
 
   // 單次錄音狀態
-  const [recState, setRecState] = useState<"idle" | "recording" | "processing">("idle");
+  const [recState, setRecState] = useState<"idle" | "starting" | "recording" | "processing">(
+    "idle",
+  );
   const [recSeconds, setRecSeconds] = useState(0);
   const [micLevel, setMicLevel] = useState(0);
   const [micTestState, setMicTestState] = useState<"idle" | "recording" | "playing">("idle");
@@ -62,10 +74,6 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
   // 音檔轉寫狀態
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
-  const [fileSource, setFileSource] = useState<SingleProvider>(readStoredProvider);
-  const [useTimestamps, setUseTimestamps] = useState<boolean>(
-    () => localStorage.getItem(LS_FILE_TIMESTAMPS) === "1",
-  );
   const [fileRunning, setFileRunning] = useState(false);
   const [fileProgress, setFileProgress] = useState("");
 
@@ -89,17 +97,17 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
   };
 
   useEffect(() => {
-    localStorage.setItem(LS_INPUT_MODE, inputMode);
-    localStorage.setItem(LS_FILE_SOURCE, fileSource);
+    localStorage.setItem(LS_SOURCE, source);
     localStorage.setItem(LS_FILE_TIMESTAMPS, useTimestamps ? "1" : "0");
     localStorage.setItem(LS_USE_POLISH, usePolish ? "1" : "0");
     localStorage.setItem(LS_USE_VOCAB, useVocab ? "1" : "0");
-  }, [inputMode, fileSource, useTimestamps, usePolish, useVocab]);
+  }, [source, useTimestamps, usePolish, useVocab]);
 
   useEffect(() => {
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
       recorderRef.current?.cancel();
+      recorderRef.current = null;
       abortRef.current?.abort();
       testAudioRef.current?.pause();
     };
@@ -115,27 +123,28 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
     const recorder = recorderRef.current;
     if (!recorder) return;
 
-    const provider = settings.activeSingle;
-    if (!provider) {
-      recorder.cancel();
-      setRecState("idle");
-      setMicLevel(0);
-      setResultText("尚未設定單次轉寫來源，請先至「設定」頁選擇並儲存。");
-      return;
-    }
-
     setRecState("processing");
     setMicLevel(0);
+    setRecSeconds(0);
 
     try {
-      const wavBlob = await recorder.stop();
+      const recorded = await recorder.stop();
+      if (recorded.durationSeconds < MIN_RECORD_SECONDS) {
+        onNotify("錄音時間過短，未送出轉寫");
+        return;
+      }
+      if (recorded.peak < MIN_RECORD_PEAK) {
+        onNotify("未偵測到聲音，未送出轉寫");
+        return;
+      }
+
       const ctrl = new AbortController();
       abortRef.current = ctrl;
 
       const res = await transcribeAudio(
-        wavBlob,
+        recorded.blob,
         "recording.wav",
-        provider,
+        source,
         false,
         useVocab,
         ctrl.signal,
@@ -166,32 +175,34 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
 
   const handleStartRecording = async () => {
     if (busy) return;
-    if (!settings.activeSingle) {
-      setResultText("尚未設定單次轉寫來源，請先至「設定」頁選擇並儲存。");
-      return;
-    }
 
     const recorder = new MicRecorder();
     recorderRef.current = recorder;
+    setRecState("starting");
 
     try {
       await recorder.start((rms) => {
-        setMicLevel(Math.min(100, Math.round(rms * 360)));
+        setMicLevel(rmsToMeterPercent(rms));
       });
+      if (recorderRef.current !== recorder) {
+        recorder.cancel();
+        return;
+      }
       setRecSeconds(0);
       setRecState("recording");
 
       const startedAt = Date.now();
       timerRef.current = window.setInterval(() => {
-        const elapsed = Math.floor((Date.now() - startedAt) / 1000);
-        setRecSeconds(elapsed);
-        if (elapsed >= MAX_RECORD_SECONDS) {
+        const elapsedSec = (Date.now() - startedAt) / 1000;
+        setRecSeconds(clampDisplaySeconds(elapsedSec, MAX_RECORD_SECONDS));
+        if (elapsedSec >= MAX_RECORD_SECONDS + TAIL_SECONDS) {
           void handleStopAndTranscribe();
         }
-      }, 200);
+      }, 100);
     } catch {
       recorder.cancel();
       recorderRef.current = null;
+      setRecState("idle");
       setResultText("無法存取麥克風，請確認瀏覽器權限。");
     }
   };
@@ -212,15 +223,29 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
     recorderRef.current = recorder;
 
     try {
+      setRecSeconds(0);
       setMicTestState("recording");
       await recorder.start((rms) => {
-        setMicLevel(Math.min(100, Math.round(rms * 360)));
+        setMicLevel(rmsToMeterPercent(rms));
       });
+      if (recorderRef.current !== recorder) {
+        recorder.cancel();
+        return;
+      }
 
-      await new Promise((resolve) => setTimeout(resolve, 5000));
-      const wavBlob = await recorder.stop();
+      const startedAt = Date.now();
+      timerRef.current = window.setInterval(() => {
+        const elapsedSec = (Date.now() - startedAt) / 1000;
+        setRecSeconds(clampDisplaySeconds(elapsedSec, MIC_TEST_SECONDS));
+      }, 100);
+
+      await new Promise((resolve) => setTimeout(resolve, (MIC_TEST_SECONDS + TAIL_SECONDS) * 1000));
+      clearTimer();
+      if (recorderRef.current !== recorder) return;
+      const { blob: wavBlob } = await recorder.stop();
       recorderRef.current = null;
       setMicLevel(0);
+      setRecSeconds(0);
 
       const url = URL.createObjectURL(wavBlob);
       const audio = new Audio(url);
@@ -228,17 +253,24 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
       setMicTestState("playing");
 
       const cleanup = () => {
+        clearTimer();
         URL.revokeObjectURL(url);
         testAudioRef.current = null;
+        setRecSeconds(0);
         setMicTestState("idle");
       };
       audio.addEventListener("ended", cleanup, { once: true });
       audio.addEventListener("error", cleanup, { once: true });
       await audio.play();
+      timerRef.current = window.setInterval(() => {
+        setRecSeconds(clampDisplaySeconds(audio.currentTime, MIC_TEST_SECONDS));
+      }, 100);
     } catch {
+      clearTimer();
       recorder.cancel();
       recorderRef.current = null;
       setMicLevel(0);
+      setRecSeconds(0);
       setMicTestState("idle");
       onNotify("麥克風測試失敗，請確認權限", "error");
     }
@@ -258,10 +290,10 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
     setFileRunning(true);
     setFileProgress("準備音訊中...");
 
+    const outputs: string[] = [];
     try {
       const prepared = await prepareAudioChunks(selectedFile);
       const total = prepared.chunks.length;
-      const outputs: string[] = [];
 
       for (let i = 0; i < total; i++) {
         if (ctrl.signal.aborted) break;
@@ -271,7 +303,7 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
         const res = await transcribeAudio(
           chunk.blob,
           chunk.name,
-          fileSource,
+          source,
           useTimestamps,
           useVocab,
           ctrl.signal,
@@ -282,20 +314,24 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
         } else if (res.text) {
           outputs.push(res.text);
         }
+
+        // 每完成一塊即追加顯示至結果框，避免後續中斷時遺失已完成內容
+        setTranscriptOutput(outputs.filter(Boolean).join("\n"));
       }
 
-      const finalText = outputs.filter(Boolean).join("\n");
-      setTranscriptOutput(finalText);
       setFileProgress("已完成");
       onNotify("音檔轉寫完成", "success");
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         setFileProgress("已取消");
       } else if (err instanceof ApiError) {
-        setResultText(err.message);
+        if (outputs.length === 0) setResultText(err.message);
+        else onNotify(err.message, "error");
         setFileProgress("失敗");
       } else {
-        setResultText("音檔解碼或轉寫失敗，請確認檔案格式是否受瀏覽器支援。");
+        const msg = "音檔解碼或轉寫失敗，請確認檔案格式是否受瀏覽器支援。";
+        if (outputs.length === 0) setResultText(msg);
+        else onNotify(msg, "error");
         setFileProgress("失敗");
       }
     } finally {
@@ -317,55 +353,58 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
   const dropHandlers = {
     onDragOver: (e: DragEvent) => {
       e.preventDefault();
+      if (busy) return;
       setDragOver(true);
     },
     onDragLeave: () => setDragOver(false),
     onDrop: (e: DragEvent) => {
       e.preventDefault();
       setDragOver(false);
+      if (busy) return;
       handleSelectFile(e.dataTransfer?.files[0]);
     },
   };
 
   const googleVariant = settings.sources.single.google.variant;
   const googleConflictHint =
-    fileSource === "google" &&
-    ((googleVariant === "smart" && (useTimestamps || useVocab)) ||
+    source === "google" &&
+    ((googleVariant === "smart" && useTimestamps) ||
       (googleVariant === "verbatim" && useTimestamps && useVocab));
 
   return (
     <div class="page-stack">
       <section class="card">
         <div class="card-header">
-          <div class="seg-group" role="tablist" aria-label="輸入方式">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={inputMode === "mic"}
-              class={`seg-btn${inputMode === "mic" ? " active" : ""}`}
-              disabled={busy && inputMode !== "mic"}
-              onClick={() => setInputMode("mic")}
-            >
-              錄音
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={inputMode === "file"}
-              class={`seg-btn${inputMode === "file" ? " active" : ""}`}
-              disabled={busy && inputMode !== "file"}
-              onClick={() => setInputMode("file")}
-            >
-              音檔
-            </button>
-          </div>
+          <div class="row">
+            <div class="provider-select">
+              <Select
+                ariaLabel="轉寫來源"
+                value={source}
+                options={PROVIDER_OPTIONS}
+                disabled={busy}
+                onChange={(val) => setSource(val as SingleProvider)}
+              />
+            </div>
 
-          {inputMode === "mic" ? (
-            <div class="row">
-              <span class="tag accent">{settings.activeSingle || "未設定"}</span>
+            <label class="switch-row">
+              <input
+                type="checkbox"
+                checked={useVocab}
+                disabled={busy}
+                onChange={(e) => setUseVocab(e.currentTarget.checked)}
+              />
+              詞彙表
+            </label>
+          </div>
+        </div>
+
+        <div class="transcribe-grid">
+          <div class="input-box">
+            <div class="input-box-header">
+              <span class="input-box-title">錄音</span>
               <button
                 type="button"
-                class="btn btn-ghost btn-sm"
+                class="btn btn-ghost btn-sm mic-test-btn"
                 disabled={busy && micTestState === "idle"}
                 onClick={handleMicTest}
               >
@@ -376,42 +415,27 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
                     : "測試麥克風"}
               </button>
             </div>
-          ) : (
-            <div class="row">{fileProgress && <span class="hint-text">{fileProgress}</span>}</div>
-          )}
-        </div>
 
-        {inputMode === "mic" ? (
-          <div class="input-panel">
             <div class="mic-meter-row">
-              <span class="mono-clock">{formatClock(recSeconds)} / 1:00</span>
+              <span class="mono-clock">
+                {formatClock(recSeconds)} /{" "}
+                {formatClock(micTestState !== "idle" ? MIC_TEST_SECONDS : MAX_RECORD_SECONDS)}
+              </span>
               <div class="meter-track" aria-hidden="true">
                 <div class="meter-fill" style={`width: ${micLevel}%`} />
               </div>
             </div>
 
-            <div class="panel-controls">
-              <div class="check-group">
-                <label class="switch-row">
-                  <input
-                    type="checkbox"
-                    checked={usePolish}
-                    disabled={busy}
-                    onChange={(e) => setUsePolish(e.currentTarget.checked)}
-                  />
-                  文字潤飾
-                </label>
-
-                <label class="switch-row">
-                  <input
-                    type="checkbox"
-                    checked={useVocab}
-                    disabled={busy}
-                    onChange={(e) => setUseVocab(e.currentTarget.checked)}
-                  />
-                  詞彙表
-                </label>
-              </div>
+            <div class="input-box-footer">
+              <label class="switch-row">
+                <input
+                  type="checkbox"
+                  checked={usePolish}
+                  disabled={busy}
+                  onChange={(e) => setUsePolish(e.currentTarget.checked)}
+                />
+                文字潤飾
+              </label>
 
               <div class="row">
                 {(recState === "recording" || recState === "processing") && (
@@ -437,8 +461,13 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
               </div>
             </div>
           </div>
-        ) : (
-          <div class="input-panel">
+
+          <div class="input-box">
+            <div class="input-box-header">
+              <span class="input-box-title">音檔</span>
+              {fileProgress && <span class="hint-text">{fileProgress}</span>}
+            </div>
+
             <input
               ref={fileInputRef}
               type="file"
@@ -458,7 +487,9 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
                 {...dropHandlers}
               >
                 <div class="file-meta">
-                  <span class="file-name">{selectedFile.name}</span>
+                  <span class="file-name" title={selectedFile.name}>
+                    {selectedFile.name}
+                  </span>
                   <span class="hint-text">
                     {(selectedFile.size / (1024 * 1024)).toFixed(2)} MB ·{" "}
                     {isDirectPassThroughFile(selectedFile) ? "原檔透傳" : "轉 WAV"}
@@ -468,7 +499,7 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
                   <button
                     type="button"
                     class="btn btn-ghost btn-sm"
-                    disabled={fileRunning}
+                    disabled={busy}
                     onClick={() => fileInputRef.current?.click()}
                   >
                     更換
@@ -476,7 +507,7 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
                   <button
                     type="button"
                     class="btn btn-ghost btn-sm"
-                    disabled={fileRunning}
+                    disabled={busy}
                     onClick={() => {
                       setSelectedFile(null);
                       setFileProgress("");
@@ -490,6 +521,7 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
               <button
                 type="button"
                 class={`dropzone${dragOver ? " dragover" : ""}`}
+                disabled={busy}
                 onClick={() => fileInputRef.current?.click()}
                 {...dropHandlers}
               >
@@ -497,40 +529,16 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
               </button>
             )}
 
-            <div class="panel-controls">
-              <div class="row">
-                <div class="provider-select">
-                  <Select
-                    ariaLabel="音檔轉寫來源"
-                    value={fileSource}
-                    options={PROVIDER_OPTIONS}
-                    disabled={fileRunning}
-                    onChange={(val) => setFileSource(val as SingleProvider)}
-                  />
-                </div>
-
-                <div class="check-group">
-                  <label class="switch-row">
-                    <input
-                      type="checkbox"
-                      checked={useTimestamps}
-                      disabled={fileRunning}
-                      onChange={(e) => setUseTimestamps(e.currentTarget.checked)}
-                    />
-                    時間戳
-                  </label>
-
-                  <label class="switch-row">
-                    <input
-                      type="checkbox"
-                      checked={useVocab}
-                      disabled={fileRunning}
-                      onChange={(e) => setUseVocab(e.currentTarget.checked)}
-                    />
-                    詞彙表
-                  </label>
-                </div>
-              </div>
+            <div class="input-box-footer">
+              <label class="switch-row">
+                <input
+                  type="checkbox"
+                  checked={useTimestamps}
+                  disabled={busy}
+                  onChange={(e) => setUseTimestamps(e.currentTarget.checked)}
+                />
+                時間戳
+              </label>
 
               <div class="row">
                 {fileRunning && (
@@ -552,12 +560,12 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
                 </button>
               </div>
             </div>
+          </div>
+        </div>
 
-            {googleConflictHint && (
-              <div class="warn-box">
-                Google 單次互斥：smart &gt; 時間戳 &gt; 詞彙，衝突項將自動略過。
-              </div>
-            )}
+        {googleConflictHint && (
+          <div class="warn-box transcribe-warn">
+            Google 單次互斥：smart &gt; 時間戳 &gt; 詞彙，衝突項將自動略過。
           </div>
         )}
       </section>
@@ -575,7 +583,7 @@ export function TranscribePage({ settings, onNotify }: TranscribePageProps) {
               disabled={resultText === originalText}
               onClick={() => setResultText(originalText)}
             >
-              復原
+              還原
             </button>
             <button
               type="button"
