@@ -26,7 +26,7 @@ namespace AirAsrClient
         private const int TabPadX = 14;
         private const int TabPadY = 6;
         private const int WindowWidth = 600;
-        private const int WindowHeight = 480;
+        private const int WindowHeight = 524;
         private const int WindowMinWidth = 520;
         private const int WindowMinHeight = 440;
         private const int MicTestRecordMs = 5000;
@@ -376,6 +376,11 @@ namespace AirAsrClient
             optsRow.Controls.Add(_vocabCheck);
             optsRow.Controls.Add(_soundCheck);
             AddFormRow(grid, row++, "功能開關", optsRow);
+
+            // 膠囊位置：拖曳後會記住，這裡可以恢復成主螢幕底部置中
+            Button resetCapsuleBtn = MakeButton("恢復預設", false);
+            resetCapsuleBtn.Click += delegate { _controller.ResetCapsulePosition(); };
+            AddFormRow(grid, row++, "膠囊位置", resetCapsuleBtn);
 
             page.Controls.Add(grid);
         }

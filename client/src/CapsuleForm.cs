@@ -74,23 +74,67 @@ namespace AirAsrClient
         private static extern uint GetDpiForWindow(IntPtr hwnd);
 
         // 尺寸為邏輯像素，繪製時乘上 DPI 比例
-        private const int SingleW = 142;
-        private const int SingleH = 40;
-        private const int RealtimeW = 480;
-        private const int RealtimeH = 70;
-        private const int ErrorW = 260;
+        private const int SingleW = 150;        // 上方計時膠囊
+        private const int SingleH = 48;
+        private const int RealtimeW = 360;      // 即時模式下方文字膠囊（固定寬，超過以省略號截斷）
+        private const int ErrorW = 300;
         private const int ErrorH = SingleH;
-        private const float Radius = 10f;
+        private const float FilletR = 10f;      // 上下膠囊之間凹弧的半徑
+        private const float TextPadX = 14f;     // 文字與內凹區左右邊緣的距離
+        private const string TextSample = "國";  // 以中文字的字面高度定位，內容不同時行位置也不跳動
+        private const float Radius = CapsuleRenderer.Radius;
+        private const float Rim = CapsuleRenderer.Rim;
         private const int BottomMargin = 36;
         private const int ErrorShowMs = 5000;
 
-        private static readonly Color Bg = Color.FromArgb(242, Theme.Surface);
-        private static readonly Color Edge = Color.FromArgb(220, 56, 66, 86);
-        private static readonly Color ErrorBg = Color.FromArgb(242, 34, 22, 26);
-        private static readonly Color ErrorEdge = Color.FromArgb(220, Theme.Danger);
-        private static readonly Color ErrorText = Color.FromArgb(255, 175, 172);
+        // 與主視窗相同的深藍灰；錯誤時底色不變，只把文字改成亮紅
+        private static readonly Color Bg = Theme.Surface2;
+        private static readonly Color ErrorText = Color.FromArgb(255, 123, 114);
+
+        // 字級為邏輯像素（最低 14），繪製時乘上 DPI 比例
+        private const float TextPx = 14f;
+        private const float MaxBarH = 20f;      // 音量條最大高度
+
+        // 字面（實際筆畫）相對於行頂的上下緣，單位為邏輯像素，由字型輪廓量出
+        private static bool _metricsReady;
+        private static float _textInkTop, _textInkBottom;
+
+        // 即時模式 = 單次膠囊（上，內容位置完全不變）+ 同高的文字膠囊（下，文字置中），兩者重疊 Overlap
+        private const int Overlap = 14;
+        private const int RealtimeH = 2 * SingleH - Overlap;
+        private const float RtBotTop = SingleH - Overlap;           // 下方膠囊外框頂邊
+        private const float RtTextCenterY = RtBotTop + SingleH / 2f;
+
+        private static void EnsureMetrics()
+        {
+            if (_metricsReady) return;
+            using (Font font = CreateTextFont(1f))
+            {
+                MeasureInk(font, TextSample, out _textInkTop, out _textInkBottom);
+            }
+            _metricsReady = true;
+        }
+
+        // 量測用的字型家族取自 Font 物件：字型不存在時 Font 會自動換成替代字型（new FontFamily 則會直接丟例外），
+        // 量到的就是實際繪製用的那套字型
+        internal static void MeasureInk(Font font, string sample, out float top, out float bottom)
+        {
+            // 用放大 50 倍的輪廓量測再縮回，避免小字級的捨入誤差
+            const float k = 50f;
+            using (GraphicsPath p = new GraphicsPath())
+            {
+                p.AddString(sample, font.FontFamily, (int)font.Style, font.Size * k, PointF.Empty, StringFormat.GenericDefault);
+                RectangleF b = p.GetBounds();
+                top = b.Top / k;
+                bottom = b.Bottom / k;
+            }
+        }
+
 
         private readonly Timer _errorTimer;
+        private Bitmap _bgCache;
+        private string _bgKey;
+        private Point _anchor;          // 計時膠囊左上角（螢幕裝置像素）
         private bool _isRealtime;
         private int _elapsedSeconds;
         private readonly float[] _bars = new float[6];
@@ -98,7 +142,7 @@ namespace AirAsrClient
         private string _errorText = "";
         private bool _dragging;
         private Point _dragStartScreen;
-        private Point _dragStartLocation;
+        private Point _dragStartAnchor;
         private Action<int, int> _onPositionSaved;
 
         public CapsuleForm(Action<int, int> onPositionSaved)
@@ -138,27 +182,51 @@ namespace AirAsrClient
             get { return true; }
         }
 
-        private void PositionAt(int x, int y, int logicalW, int logicalH)
-        {
-            float scale = GetScale();
-            int w = (int)Math.Round(logicalW * scale);
-            int h = (int)Math.Round(logicalH * scale);
-
-            if (x < 0 || y < 0)
-            {
-                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-                x = wa.Left + (wa.Width - w) / 2;
-                y = wa.Bottom - h - (int)Math.Round(BottomMargin * scale);
-            }
-
-            Location = new Point(x, y);
-            Size = new Size(w, h);
-        }
-
+        // 位置以「上方計時膠囊的左上角」為準（設定檔存的也是這個點），
+        // 所以單次、即時、錯誤三種版型切換時，計時膠囊都停在同一個地方。x、y 小於 0 表示用預設位置。
         public void PositionAt(int x, int y, bool realtime)
         {
             _isRealtime = realtime;
-            PositionAt(x, y, realtime ? RealtimeW : SingleW, realtime ? RealtimeH : SingleH);
+            _anchor = x < 0 || y < 0 ? DefaultAnchor() : new Point(x, y);
+        }
+
+        // 預設：主螢幕工作區水平置中；以最高的即時版型貼齊底部留白，兩種模式的計時膠囊位置相同
+        private Point DefaultAnchor()
+        {
+            float scale = GetScale();
+            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            int tabW = (int)Math.Round(SingleW * scale);
+            int x = wa.Left + (wa.Width - tabW) / 2;
+            int y = wa.Bottom - (int)Math.Round((RealtimeH + BottomMargin) * scale);
+            return new Point(x, y);
+        }
+
+        // 恢復預設位置；顯示中就立刻移過去
+        public void ResetPosition()
+        {
+            _anchor = DefaultAnchor();
+            if (Visible) RenderFrame();
+        }
+
+        // 目前版型的本體邏輯尺寸，以及計時膠囊左緣相對於本體左緣的距離
+        private void GetLayout(out int w, out int h, out float tabOffsetX)
+        {
+            if (!string.IsNullOrEmpty(_errorText))
+            {
+                w = ErrorW;
+                h = ErrorH;
+            }
+            else if (_isRealtime)
+            {
+                w = RealtimeW;
+                h = RealtimeH;
+            }
+            else
+            {
+                w = SingleW;
+                h = SingleH;
+            }
+            tabOffsetX = (w - SingleW) / 2f;
         }
 
         public void ShowListening(bool realtime, int savedX, int savedY)
@@ -196,8 +264,7 @@ namespace AirAsrClient
         {
             _errorTimer.Stop();
             _errorText = message ?? "發生錯誤";
-            _isRealtime = false;
-            PositionAt(savedX, savedY, ErrorW, ErrorH);
+            PositionAt(savedX, savedY, false);
             if (!Visible) Show();
             RenderFrame();
             _errorTimer.Start();
@@ -234,7 +301,7 @@ namespace AirAsrClient
             if (e.Button != MouseButtons.Left) return;
             _dragging = true;
             _dragStartScreen = Control.MousePosition;
-            _dragStartLocation = Location;
+            _dragStartAnchor = _anchor;
         }
 
         private void OnCapsuleMouseMove(object sender, MouseEventArgs e)
@@ -243,7 +310,7 @@ namespace AirAsrClient
             Point cur = Control.MousePosition;
             int dx = cur.X - _dragStartScreen.X;
             int dy = cur.Y - _dragStartScreen.Y;
-            Location = new Point(_dragStartLocation.X + dx, _dragStartLocation.Y + dy);
+            _anchor = new Point(_dragStartAnchor.X + dx, _dragStartAnchor.Y + dy);
             RenderFrame();
         }
 
@@ -253,7 +320,7 @@ namespace AirAsrClient
             _dragging = false;
             if (_onPositionSaved != null)
             {
-                _onPositionSaved(Location.X, Location.Y);
+                _onPositionSaved(_anchor.X, _anchor.Y);
             }
         }
 
@@ -264,125 +331,217 @@ namespace AirAsrClient
             float scale = GetScale();
             bool hasError = !string.IsNullOrEmpty(_errorText);
             bool realtimeLayout = _isRealtime && !hasError;
-            int logicalW = hasError ? ErrorW : (realtimeLayout ? RealtimeW : SingleW);
-            int logicalH = hasError ? ErrorH : (realtimeLayout ? RealtimeH : SingleH);
+            int logicalW, logicalH;
+            float tabOffsetX;
+            GetLayout(out logicalW, out logicalH, out tabOffsetX);
             int w = Math.Max(1, (int)Math.Round(logicalW * scale));
             int h = Math.Max(1, (int)Math.Round(logicalH * scale));
-            Size = new Size(w, h);
+            int pad = (int)Math.Round(CapsuleRenderer.ShadowPad * scale);
+            int totalW = w + 2 * pad;
+            int totalH = h + 2 * pad;
+            // 視窗 = 計時膠囊位置 − 本體內的偏移 − 陰影邊距
+            Location = new Point(_anchor.X - (int)Math.Round(tabOffsetX * scale) - pad, _anchor.Y - pad);
+            Size = new Size(totalW, totalH);
 
-            using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+            string layout = hasError ? "error" : (realtimeLayout ? "realtime" : "single");
+            Bitmap bg = GetBackground(layout, w, h, pad, scale);
+
+            using (Bitmap bmp = new Bitmap(totalW, totalH, PixelFormat.Format32bppArgb))
             using (Graphics g = Graphics.FromImage(bmp))
             {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImageUnscaled(bg, 0, 0);
+                g.CompositingMode = CompositingMode.SourceOver;
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                g.Clear(Color.Transparent);
 
-                if (!string.IsNullOrEmpty(_errorText))
+                if (hasError)
                 {
-                    DrawErrorCapsule(g, w, h, scale);
+                    DrawErrorText(g, pad, pad, w, h, scale);
                 }
                 else if (realtimeLayout)
                 {
-                    DrawRealtimeCapsule(g, w, h, scale);
+                    DrawRealtimeContent(g, pad, pad, w, h, scale);
                 }
                 else
                 {
-                    DrawSinglePill(g, 0, 0, w, h, scale);
+                    DrawTimerAndBars(g, pad, pad, w, pad + h / 2f, scale);
                 }
 
                 ApplyBitmap(bmp);
             }
         }
 
-        private void DrawErrorCapsule(Graphics g, int w, int h, float scale)
+        // 浮凸外框與內凹區只在尺寸或版型改變時重算，計時與音量條每次直接疊在快取上
+        private Bitmap GetBackground(string layout, int w, int h, int pad, float scale)
         {
+            string key = layout + "|" + w + "x" + h + "|" + scale.ToString("0.###");
+            if (_bgCache != null && _bgKey == key) return _bgCache;
+
             float r = Radius * scale;
-            using (GraphicsPath path = CreateRoundedRect(0, 0, w - 1, h - 1, r))
-            using (SolidBrush bg = new SolidBrush(ErrorBg))
-            using (Pen border = new Pen(ErrorEdge, 1.2f * scale))
-            using (Font font = new Font("Microsoft YaHei", 9.5f, FontStyle.Regular, GraphicsUnit.Point))
+            float rim = Rim * scale;
+            GraphicsPath frame;
+            GraphicsPath well;
+
+            if (layout == "realtime")
+            {
+                // 上方計時膠囊與下方文字膠囊融合成一條路徑，接合處是凹弧；內凹區是同一條路徑往內縮 rim
+                float cx = pad + w / 2f;
+                float topHalf = SingleW * scale / 2f;
+                float botTop = pad + RtBotTop * scale;
+                float botBottom = pad + h;
+                float botHalf = w / 2f;
+                float fr = FilletR * scale;
+                frame = CapsuleRenderer.CreateFusedPath(cx, pad, topHalf, r, botTop, botBottom, botHalf, r, fr);
+                well = CapsuleRenderer.CreateFusedPath(cx, pad + rim, topHalf - rim, r - rim,
+                    botTop + rim, botBottom - rim, botHalf - rim, r - rim, fr + rim);
+            }
+            else
+            {
+                RoundRect body = new RoundRect(pad, pad, w, h, r);
+                frame = CapsuleRenderer.CreatePath(body);
+                well = CapsuleRenderer.CreatePath(body.Inset(rim));
+            }
+
+            // 整個外形當成一個物件受光，即時模式的接合處不會多出一道亮帶
+            RectangleF lightBox = new RectangleF(pad, pad, w, h);
+            Bitmap rendered;
+            using (frame)
+            using (well)
+            {
+                rendered = CapsuleRenderer.Render(w + 2 * pad, h + 2 * pad, scale, frame, well, lightBox, Bg);
+            }
+            if (_bgCache != null) _bgCache.Dispose();
+            _bgCache = rendered;
+            _bgKey = key;
+            return rendered;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _errorTimer.Dispose();
+                if (_bgCache != null)
+                {
+                    _bgCache.Dispose();
+                    _bgCache = null;
+                }
+            }
+            base.Dispose(disposing);
+        }
+
+        private static Font CreateTextFont(float scale)
+        {
+            return new Font("Microsoft YaHei", TextPx * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+        }
+
+        // 讓字面（不是行框）的垂直中心落在 centerY；以中文字的字面高度為準，所有文字共用
+        private static void DrawInkCentered(Graphics g, string text, Font font, Brush brush, float x, float width,
+            float centerY, float scale, StringFormat sf)
+        {
+            EnsureMetrics();
+            float lineTop = centerY - (_textInkTop + _textInkBottom) / 2f * scale;
+            g.DrawString(text, font, brush, new RectangleF(x, lineTop, width, font.GetHeight(g) * 1.5f), sf);
+        }
+
+        // 單行、超出寬度時以結尾省略號截斷（計時器、錯誤訊息）
+        private static StringFormat CreateLineFormat(StringAlignment align)
+        {
+            StringFormat sf = new StringFormat(StringFormatFlags.NoWrap);
+            sf.Alignment = align;
+            sf.LineAlignment = StringAlignment.Near;
+            sf.Trimming = StringTrimming.EllipsisCharacter;
+            return sf;
+        }
+
+        // 預覽文字：量測與繪製共用同一個格式，FitTail 算出的寬度才會跟畫出來的一致
+        internal static StringFormat CreatePreviewFormat()
+        {
+            StringFormat sf = (StringFormat)StringFormat.GenericTypographic.Clone();
+            sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+            sf.Alignment = StringAlignment.Near;
+            sf.LineAlignment = StringAlignment.Near;
+            sf.Trimming = StringTrimming.None;
+            return sf;
+        }
+
+        private void DrawErrorText(Graphics g, float x, float y, int w, int h, float scale)
+        {
+            float inset = (Rim + TextPadX) * scale;
+            using (Font font = CreateTextFont(scale))
             using (SolidBrush textBrush = new SolidBrush(ErrorText))
+            using (StringFormat sf = CreateLineFormat(StringAlignment.Center))
             {
-                g.FillPath(bg, path);
-                g.DrawPath(border, path);
-                StringFormat sf = new StringFormat();
-                sf.Alignment = StringAlignment.Center;
-                sf.LineAlignment = StringAlignment.Center;
-                sf.Trimming = StringTrimming.EllipsisCharacter;
-                g.DrawString(_errorText, font, textBrush, new RectangleF(6 * scale, 2 * scale, w - 12 * scale, h - 4 * scale), sf);
+                DrawInkCentered(g, _errorText, font, textBrush, x + inset, w - 2f * inset, y + h / 2f, scale, sf);
             }
         }
 
-        private void DrawSinglePill(Graphics g, float x, float y, float w, float h, float scale)
-        {
-            float r = Radius * scale;
-            using (GraphicsPath path = CreateRoundedRect(x, y, w - 1, h - 1, r))
-            using (SolidBrush bg = new SolidBrush(Bg))
-            using (Pen border = new Pen(Edge, 1.2f * scale))
-            {
-                g.FillPath(bg, path);
-                g.DrawPath(border, path);
-            }
-
-            DrawTimerAndBars(g, x, y, w, h, scale);
-        }
-
-        private void DrawRealtimeCapsule(Graphics g, int w, int h, float scale)
+        private void DrawRealtimeContent(Graphics g, float x, float y, int w, int h, float scale)
         {
             float topW = SingleW * scale;
-            float topH = SingleH * scale;
-            float topX = (w - topW) / 2f;
-            float boxY = (SingleH - 2) * scale;
-            float boxH = h - boxY - 1f;
-            float r = Radius * scale;
+            float topX = x + (w - topW) / 2f;
+            DrawTimerAndBars(g, topX, y, topW, y + SingleH * scale / 2f, scale);
 
-            using (GraphicsPath boxPath = CreateRoundedRect(0, boxY, w - 1, boxH, r))
-            using (GraphicsPath topPath = CreateRoundedRect(topX, 0, topW, topH, r))
-            using (SolidBrush bg = new SolidBrush(Bg))
-            using (Pen border = new Pen(Edge, 1.2f * scale))
+            if (string.IsNullOrEmpty(_previewText)) return;
+            float inset = (Rim + TextPadX) * scale;
+            float width = w - 2f * inset;
+            using (Font font = CreateTextFont(scale))
+            using (SolidBrush textBrush = new SolidBrush(Theme.Text))
+            using (StringFormat sf = CreatePreviewFormat())
             {
-                g.FillPath(bg, boxPath);
-                g.DrawPath(border, boxPath);
-                g.FillPath(bg, topPath);
-                g.DrawPath(border, topPath);
-
-                // 連接處遮蓋內邊線
-                g.FillRectangle(bg, topX + 2 * scale, boxY - 2 * scale, topW - 4 * scale, 5 * scale);
-            }
-
-            DrawTimerAndBars(g, topX, 0, topW, topH, scale);
-
-            RectangleF textRect = new RectangleF(10f * scale, boxY + 2f * scale, w - 20f * scale, boxH - 4f * scale);
-            using (Font font = new Font("Microsoft YaHei", 10f, FontStyle.Regular, GraphicsUnit.Point))
-            using (SolidBrush textBrush = new SolidBrush(Color.FromArgb(245, Theme.Text)))
-            {
-                SizeF measured = g.MeasureString(_previewText, font);
-                StringFormat sf = new StringFormat(StringFormatFlags.NoWrap);
-                sf.LineAlignment = StringAlignment.Center;
-                sf.Alignment = measured.Width > textRect.Width ? StringAlignment.Far : StringAlignment.Near;
-                g.SetClip(textRect);
-                g.DrawString(_previewText, font, textBrush, textRect, sf);
-                g.ResetClip();
+                string shown = FitTail(g, font, sf, _previewText, width);
+                DrawInkCentered(g, shown, font, textBrush, x + inset, width, y + RtTextCenterY * scale, scale, sf);
             }
         }
 
-        private void DrawTimerAndBars(Graphics g, float x, float y, float w, float h, float scale)
+        // 放得下就原樣（靠左）；放不下就保留最右邊的字，左邊換成「…」，新字進來時整行往左推
+        internal static string FitTail(Graphics g, Font font, StringFormat sf, string text, float width)
+        {
+            if (MeasureWidth(g, font, sf, text) <= width) return text;
+
+            const string ellipsis = "\u2026";
+            // 二分搜尋能放下的最長結尾
+            int lo = 0, hi = text.Length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) / 2;
+                if (MeasureWidth(g, font, sf, ellipsis + TailOf(text, mid)) <= width) lo = mid;
+                else hi = mid - 1;
+            }
+            return ellipsis + TailOf(text, lo);
+        }
+
+        // 結尾 count 個字元；不從代理字組（emoji 等）的中間切開
+        internal static string TailOf(string text, int count)
+        {
+            int start = text.Length - count;
+            if (start > 0 && start < text.Length && char.IsLowSurrogate(text[start])) start++;
+            return text.Substring(Math.Min(start, text.Length));
+        }
+
+        internal static float MeasureWidth(Graphics g, Font font, StringFormat sf, string text)
+        {
+            return g.MeasureString(text, font, PointF.Empty, sf).Width;
+        }
+
+        // centerY：計時字面與音量條共用的垂直中心
+        private void DrawTimerAndBars(Graphics g, float x, float y, float w, float centerY, float scale)
         {
             string clock = string.Format("{0}:{1:D2}", _elapsedSeconds / 60, _elapsedSeconds % 60);
-            using (Font font = new Font("Consolas", 10.5f, FontStyle.Bold, GraphicsUnit.Point))
+            // 計時器與預覽文字同字型、同字級，並以同一個中文字的字面高度置中，兩者在各自膠囊中的行位置一致
+            using (Font font = CreateTextFont(scale))
             using (SolidBrush textBrush = new SolidBrush(Theme.Text))
+            using (StringFormat sf = CreateLineFormat(StringAlignment.Near))
             {
-                StringFormat sf = new StringFormat();
-                sf.Alignment = StringAlignment.Near;
-                sf.LineAlignment = StringAlignment.Center;
-                g.DrawString(clock, font, textBrush, new RectangleF(x + 14f * scale, y, 56f * scale, h), sf);
+                DrawInkCentered(g, clock, font, textBrush, x + 22f * scale, 56f * scale, centerY, scale, sf);
             }
 
-            float barStartX = x + 76f * scale;
+            float barStartX = x + 84f * scale;
             float barW = 4f * scale;
             float gap = 4f * scale;
-            float maxBarH = 20f * scale;
-            float cy = y + h / 2f;
+            float maxBarH = MaxBarH * scale;
+            float cy = centerY;
 
             using (SolidBrush barBrush = new SolidBrush(Theme.Accent))
             {

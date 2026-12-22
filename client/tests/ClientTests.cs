@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Text;
 
 namespace AirAsrClient
@@ -437,6 +439,75 @@ namespace AirAsrClient
                 AssertEqual(4.0, stats.duration, "duration");
             });
 
+            Run("CapsuleForm.TailOf never splits a surrogate pair", delegate
+            {
+                string text = "ab\U0001F600cd"; // a b [高代理 低代理] c d
+                AssertEqual("cd", CapsuleForm.TailOf(text, 2), "plain tail");
+                AssertEqual("cd", CapsuleForm.TailOf(text, 3), "starting on low surrogate skips the half emoji");
+                AssertEqual("\U0001F600cd", CapsuleForm.TailOf(text, 4), "whole emoji kept");
+                AssertEqual("", CapsuleForm.TailOf(text, 0), "zero length");
+                AssertEqual(text, CapsuleForm.TailOf(text, text.Length), "whole text");
+            });
+            Run("CapsuleForm.FitTail keeps short text and shows the longest fitting tail after an ellipsis", delegate
+            {
+                using (Bitmap bmp = new Bitmap(1, 1))
+                using (Graphics g = Graphics.FromImage(bmp))
+                using (Font font = new Font("Microsoft YaHei", 14f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (StringFormat sf = CapsuleForm.CreatePreviewFormat())
+                {
+                    const float width = 200f;
+                    AssertEqual("短句", CapsuleForm.FitTail(g, font, sf, "短句", width), "fits unchanged");
+
+                    string longText = "今天下午三點開會，記得帶上週的報告還有那份預算表以及下個月的排程規劃";
+                    string shown = CapsuleForm.FitTail(g, font, sf, longText, width);
+                    Assert(shown.StartsWith("\u2026"), "starts with ellipsis");
+                    string tail = shown.Substring(1);
+                    Assert(tail.Length > 0 && longText.EndsWith(tail), "keeps the end of the text");
+                    Assert(CapsuleForm.MeasureWidth(g, font, sf, shown) <= width, "fits the width");
+                    string oneMore = "\u2026" + longText.Substring(longText.Length - tail.Length - 1);
+                    Assert(CapsuleForm.MeasureWidth(g, font, sf, oneMore) > width, "is the longest tail that fits");
+                }
+            });
+            Run("CapsuleForm.MeasureInk works with a substituted font instead of throwing", delegate
+            {
+                using (Font font = new Font("NoSuchFont-airasr", 14f, FontStyle.Bold, GraphicsUnit.Pixel))
+                {
+                    float top, bottom;
+                    CapsuleForm.MeasureInk(font, "國", out top, out bottom);
+                    Assert(bottom > top, "ink has height");
+                    Assert(bottom - top < 20f, "ink height is within the em size range");
+                }
+            });
+            Run("CapsuleRenderer.CreateFusedPath joins both capsules with tangent concave fillets", delegate
+            {
+                // 上方半寬 75、圓角 10；下方 0~180 半寬、頂邊 34、底邊 82、圓角 10；凹弧半徑 10
+                const float cx = 200f, topHalf = 75f, botTop = 34f, botBottom = 82f, botHalf = 180f, r = 10f, fr = 10f;
+                using (GraphicsPath p = CapsuleRenderer.CreateFusedPath(cx, 0f, topHalf, r, botTop, botBottom, botHalf, r, fr))
+                {
+                    RectangleF b = p.GetBounds();
+                    Assert(Math.Abs(b.Left - (cx - botHalf)) < 0.01f && Math.Abs(b.Right - (cx + botHalf)) < 0.01f, "width spans the bottom capsule");
+                    Assert(Math.Abs(b.Top) < 0.01f && Math.Abs(b.Bottom - botBottom) < 0.01f, "height spans top to bottom");
+                    Assert(p.IsVisible(cx, 5f), "inside the top capsule");
+                    Assert(p.IsVisible(cx, botBottom - 5f), "inside the bottom capsule");
+                    Assert(!p.IsVisible(cx + topHalf + 2f, r + 2f), "outside the top capsule's straight side");
+                    Assert(p.IsVisible(cx + topHalf + 0.5f, botTop - 0.5f), "corner between side and bottom edge is filled by the fillet");
+                    Assert(!p.IsVisible(cx + topHalf + fr - 0.5f, botTop - fr + 0.5f), "fillet circle interior stays outside");
+                    Assert(!p.IsVisible(cx - topHalf - fr + 0.5f, botTop - fr + 0.5f), "left fillet mirrors the right one");
+                }
+            });
+            Run("CapsuleRenderer.Render keeps corners transparent and the body opaque", delegate
+            {
+                const int w = 120, h = 80;
+                RoundRect body = new RoundRect(16f, 16f, 88f, 48f, 10f);
+                using (GraphicsPath frame = CapsuleRenderer.CreatePath(body))
+                using (GraphicsPath well = CapsuleRenderer.CreatePath(body.Inset(4f)))
+                using (Bitmap bmp = CapsuleRenderer.Render(w, h, 1f, frame, well, body.Rect, Theme.Surface2))
+                {
+                    AssertEqual(0, (int)bmp.GetPixel(0, 0).A, "top-left corner is transparent");
+                    AssertEqual(255, (int)bmp.GetPixel(60, 40).A, "center of the body is opaque");
+                    Assert(bmp.GetPixel(60, h - 10).A > 0, "drop shadow falls below the body");
+                }
+            });
             Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
             return _failed == 0 ? 0 : 1;
         }

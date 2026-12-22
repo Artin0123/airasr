@@ -449,6 +449,15 @@ namespace AirAsrClient
             }
         }
 
+        // 清掉記住的位置，下次（或正在顯示的）膠囊回到主螢幕底部置中
+        public void ResetCapsulePosition()
+        {
+            _config.capsuleX = -1;
+            _config.capsuleY = -1;
+            LocalStore.SaveConfig(_config);
+            _capsule.ResetPosition();
+        }
+
         private void ShowCapsuleError(string shortMsg, string detail)
         {
             _capsule.ShowError(shortMsg, _config.capsuleX, _config.capsuleY);
