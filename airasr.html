@@ -1,0 +1,1354 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>airasr — 輕量級個人語音轉寫系統</title>
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            bg: '#0f1115',
+            surface: '#161922',
+            surface2: '#1e2330',
+            borderc: '#2b3242',
+            ink: '#e6eaf2',
+            muted: '#95a0b5',
+            accent: '#4f8cff',
+            accentHover: '#3b78eb',
+            danger: '#ef5350',
+            success: '#3fb950',
+            warn: '#e3b341',
+          },
+          fontFamily: {
+            sans: ['Inter', '"Microsoft YaHei"', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --surface: #161922;
+      --surface-2: #1e2330;
+      --border: #2b3242;
+      --text: #e6eaf2;
+      --muted: #95a0b5;
+      --accent: #4f8cff;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: var(--text);
+      overflow-x: hidden;
+    }
+
+    .hero-glow {
+      background:
+        radial-gradient(600px 320px at 50% -60px, rgba(79, 140, 255, 0.16), transparent 70%),
+        radial-gradient(480px 260px at 85% 25%, rgba(79, 140, 255, 0.08), transparent 70%);
+    }
+
+    /* Authentic AirASR WinForms GDI+ SVG Capsule Stage */
+    #capsule-svg {
+      display: block;
+      max-width: 100%;
+      height: auto;
+      user-select: none;
+    }
+
+    .capsule-text {
+      font-family: "Microsoft YaHei", Inter, system-ui, sans-serif;
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .card-surface {
+      background: linear-gradient(180deg, rgba(22, 25, 34, 0.96) 0%, rgba(18, 21, 29, 0.96) 100%);
+      border: 1px solid #2b3242;
+    }
+
+    .tab-active {
+      background-color: #4f8cff;
+      color: #ffffff;
+      border-color: #4f8cff;
+    }
+
+    .tab-inactive {
+      background-color: #161922;
+      color: #95a0b5;
+      border-color: #2b3242;
+    }
+
+    .tab-inactive:hover {
+      color: #e6eaf2;
+      border-color: #3f4a63;
+    }
+  </style>
+</head>
+<body class="font-sans antialiased selection:bg-accent/30 selection:text-white">
+  <!-- Top Navigation -->
+  <header class="sticky top-0 z-40 border-b border-borderc/80 bg-bg/85 backdrop-blur-md">
+    <div class="mx-auto flex max-w-6xl items-center justify-between px-4 py-3 sm:px-6">
+      <a href="#top" class="flex items-center gap-2.5 text-ink hover:opacity-90 transition-opacity">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" class="h-8 w-8 shrink-0" aria-hidden="true">
+          <rect width="64" height="64" rx="14" fill="#161922" />
+          <rect x="2" y="2" width="60" height="60" rx="12" fill="none" stroke="#2b3242" stroke-width="2" />
+          <rect x="26" y="13" width="12" height="24" rx="6" fill="#4f8cff" />
+          <path d="M19 30v4c0 7.18 5.82 13 13 13c7.18 0 13-5.82 13-13v-4" fill="none" stroke="#e6eaf2" stroke-width="3.5" stroke-linecap="round" />
+          <path d="M32 47v6M24 53h16" fill="none" stroke="#e6eaf2" stroke-width="3.5" stroke-linecap="round" />
+        </svg>
+        <span class="text-lg font-bold tracking-tight">airasr</span>
+      </a>
+
+      <nav class="hidden items-center gap-6 text-sm text-muted md:flex" aria-label="主要導覽">
+        <a href="#features" class="hover:text-ink transition-colors">核心特色</a>
+        <a href="#capsule-demo" class="hover:text-ink transition-colors">懸浮膠囊模擬</a>
+        <a href="#providers" class="hover:text-ink transition-colors">供應商矩陣</a>
+        <a href="#architecture" class="hover:text-ink transition-colors">系統架構</a>
+        <a href="#install" class="hover:text-ink transition-colors">快速開始</a>
+      </nav>
+
+      <div class="flex items-center gap-2.5">
+        <a
+          href="https://github.com/Artin0123/airasr"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="inline-flex items-center gap-1.5 rounded-lg border border-borderc bg-surface px-3.5 py-1.5 text-sm font-medium text-ink hover:border-accent/70 hover:bg-surface2 transition-colors"
+        >
+          <i data-lucide="github" class="h-4 w-4"></i>
+          <span>GitHub</span>
+        </a>
+        <button
+          id="mobile-menu-btn"
+          type="button"
+          class="inline-flex items-center justify-center rounded-lg border border-borderc bg-surface p-2 text-muted hover:text-ink md:hidden"
+          aria-label="開啟導覽選單"
+          aria-expanded="false"
+        >
+          <i data-lucide="menu" class="h-5 w-5"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- Mobile Nav Drawer -->
+    <div id="mobile-menu" class="hidden border-t border-borderc bg-surface px-4 py-3 md:hidden">
+      <div class="flex flex-col gap-2 text-sm text-muted">
+        <a href="#features" class="mobile-nav-link rounded-md px-2 py-1.5 hover:bg-surface2 hover:text-ink">核心特色</a>
+        <a href="#capsule-demo" class="mobile-nav-link rounded-md px-2 py-1.5 hover:bg-surface2 hover:text-ink">懸浮膠囊模擬</a>
+        <a href="#providers" class="mobile-nav-link rounded-md px-2 py-1.5 hover:bg-surface2 hover:text-ink">供應商矩陣</a>
+        <a href="#architecture" class="mobile-nav-link rounded-md px-2 py-1.5 hover:bg-surface2 hover:text-ink">系統架構</a>
+        <a href="#install" class="mobile-nav-link rounded-md px-2 py-1.5 hover:bg-surface2 hover:text-ink">快速開始</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero-glow relative border-b border-borderc/60 pt-14 pb-16 sm:pt-20 sm:pb-24">
+      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+        <div class="grid items-center gap-12 lg:grid-cols-12">
+          <!-- Left Copy -->
+          <div class="lg:col-span-7">
+            <div class="mb-5 inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent/10 px-3.5 py-1 text-xs font-medium text-accent">
+              <span class="h-2 w-2 rounded-full bg-accent"></span>
+              <span>Cloudflare Pages + Workers KV + Windows WinForms</span>
+            </div>
+
+            <h1 class="text-3xl font-bold leading-tight tracking-tight text-ink sm:text-5xl sm:leading-tight">
+              輕量、低延遲的<br />
+              <span class="text-accent">個人語音轉寫</span>雙端工作台
+            </h1>
+
+            <p class="mt-5 max-w-2xl text-base leading-relaxed text-muted sm:text-lg">
+              透過單一 Cloudflare Workers KV 集中管理 <span class="text-ink font-medium">groq</span>、<span class="text-ink font-medium">google</span>、<span class="text-ink font-medium">mistral</span> 轉寫來源、OpenAI 相容文字潤飾與詞彙表。瀏覽器支援大檔靜音切塊轉寫，Windows 原生單一執行檔提供全域快捷鍵與即時串流貼上。
+            </p>
+
+            <div class="mt-8 flex flex-wrap items-center gap-3.5">
+              <a
+                href="#install"
+                class="inline-flex items-center gap-2 rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-accent/20 hover:bg-accentHover transition-colors"
+              >
+                <i data-lucide="terminal" class="h-4 w-4"></i>
+                <span>快速安裝與部署</span>
+              </a>
+              <a
+                href="#capsule-demo"
+                class="inline-flex items-center gap-2 rounded-lg border border-borderc bg-surface px-5 py-2.5 text-sm font-semibold text-ink hover:border-accent/60 hover:bg-surface2 transition-colors"
+              >
+                <i data-lucide="mic" class="h-4 w-4 text-accent"></i>
+                <span>體驗懸浮膠囊</span>
+              </a>
+            </div>
+
+            <!-- Key Verified Technical Pills -->
+            <div class="mt-9 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div class="rounded-lg border border-borderc/80 bg-surface/80 px-3.5 py-2.5">
+                <div class="font-mono text-sm font-bold text-ink">0 SDK</div>
+                <div class="mt-0.5 text-xs text-muted">內建 csc.exe 編譯</div>
+              </div>
+              <div class="rounded-lg border border-borderc/80 bg-surface/80 px-3.5 py-2.5">
+                <div class="font-mono text-sm font-bold text-ink">1 KV Key</div>
+                <div class="mt-0.5 text-xs text-muted">雲端單一設定同步</div>
+              </div>
+              <div class="rounded-lg border border-borderc/80 bg-surface/80 px-3.5 py-2.5">
+                <div class="font-mono text-sm font-bold text-ink">16 kHz WAV</div>
+                <div class="mt-0.5 text-xs text-muted">記憶體錄音不寫碟</div>
+              </div>
+              <div class="rounded-lg border border-borderc/80 bg-surface/80 px-3.5 py-2.5">
+                <div class="font-mono text-sm font-bold text-ink">60s / 6m</div>
+                <div class="mt-0.5 text-xs text-muted">聽寫上限與靜音切塊</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right Interactive Capsule Simulator -->
+          <div id="capsule-demo" class="lg:col-span-5">
+            <div class="card-surface rounded-2xl p-5 sm:p-6 shadow-2xl">
+              <div class="flex items-center justify-between border-b border-borderc pb-3.5">
+                <div class="flex items-center gap-2">
+                  <span class="h-2.5 w-2.5 rounded-full bg-accent"></span>
+                  <h2 class="text-sm font-semibold text-ink">Windows GDI+ 懸浮膠囊模擬器</h2>
+                </div>
+                <span id="capsule-dim-badge" class="rounded bg-surface2 px-2 py-0.5 font-mono text-xs text-muted">150 × 48 px</span>
+              </div>
+
+              <!-- Mode Switcher -->
+              <div class="mt-4 grid grid-cols-3 gap-2" role="tablist" aria-label="膠囊模式切換">
+                <button
+                  type="button"
+                  data-capsule-mode="single"
+                  class="capsule-mode-btn tab-active rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
+                >
+                  單次模式
+                </button>
+                <button
+                  type="button"
+                  data-capsule-mode="realtime"
+                  class="capsule-mode-btn tab-inactive rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
+                >
+                  即時串流
+                </button>
+                <button
+                  type="button"
+                  data-capsule-mode="error"
+                  class="capsule-mode-btn tab-inactive rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors"
+                >
+                  錯誤與重送
+                </button>
+              </div>
+
+              <!-- Stage Area (1:1 Geometry & Lighting from CapsuleRenderer.cs / CapsuleForm.cs) -->
+              <div class="relative mt-5 flex min-h-[186px] flex-col items-center justify-center rounded-xl border border-borderc/70 bg-[#0b0d11] p-4">
+                <div class="flex w-full items-center justify-center overflow-hidden">
+                  <svg
+                    id="capsule-svg"
+                    viewBox="0 0 392 114"
+                    width="392"
+                    height="114"
+                    role="img"
+                    aria-label="airasr 懸浮膠囊互動預覽"
+                  >
+                    <defs>
+                      <!-- Drop Shadows matching CapsuleRenderer.DropShadows -->
+                      <filter id="cap-drop-shadow" x="-30%" y="-30%" width="160%" height="180%">
+                        <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#000000" flood-opacity="0.445" result="s1" />
+                        <feDropShadow dx="0" dy="2" stdDeviation="1.5" flood-color="#000000" flood-opacity="0.245" />
+                      </filter>
+
+                      <!-- Dual Inset Shadows matching CapsuleRenderer.InsetShadows -->
+                      <filter id="cap-inset-shadow" x="-20%" y="-20%" width="140%" height="140%">
+                        <feFlood flood-color="#000000" flood-opacity="1" result="black" />
+                        <feComposite in="black" in2="SourceAlpha" operator="out" result="inv" />
+                        <feOffset in="inv" dx="2" dy="3" result="off1" />
+                        <feGaussianBlur in="off1" stdDeviation="2.5" result="blur1" />
+                        <feComponentTransfer in="blur1" result="sh1">
+                          <feFuncA type="linear" slope="0.634" />
+                        </feComponentTransfer>
+                        <feOffset in="inv" dx="0" dy="0.25" result="off2" />
+                        <feGaussianBlur in="off2" stdDeviation="1.5" result="blur2" />
+                        <feComponentTransfer in="blur2" result="sh2">
+                          <feFuncA type="linear" slope="0.278" />
+                        </feComponentTransfer>
+                        <feMerge result="both">
+                          <feMergeNode in="sh1" />
+                          <feMergeNode in="sh2" />
+                        </feMerge>
+                        <feComposite in="both" in2="SourceAlpha" operator="in" />
+                      </filter>
+
+                      <!-- Top & Bottom Radial Highlights (HighlightStrength = 0.55) -->
+                      <radialGradient id="cap-hl-top" cx="50%" cy="8%" rx="92%" ry="58%" fx="50%" fy="8%">
+                        <stop offset="0%" stop-color="#f2f6fc" stop-opacity="0.333" />
+                        <stop offset="35%" stop-color="#f2f6fc" stop-opacity="0.140" />
+                        <stop offset="68%" stop-color="#f2f6fc" stop-opacity="0.053" />
+                        <stop offset="100%" stop-color="#f2f6fc" stop-opacity="0" />
+                      </radialGradient>
+                      <radialGradient id="cap-hl-bot" cx="50%" cy="96%" rx="76%" ry="38%" fx="50%" fy="96%">
+                        <stop offset="0%" stop-color="#f2f6fc" stop-opacity="0.067" />
+                        <stop offset="80%" stop-color="#f2f6fc" stop-opacity="0" />
+                        <stop offset="100%" stop-color="#f2f6fc" stop-opacity="0" />
+                      </radialGradient>
+
+                      <clipPath id="cap-frame-clip">
+                        <path id="cap-frame-clip-path" d="" />
+                      </clipPath>
+                      <clipPath id="cap-well-clip">
+                        <path id="cap-well-clip-path" d="" />
+                      </clipPath>
+                      <clipPath id="cap-preview-clip">
+                        <rect id="cap-preview-clip-rect" x="34" y="54" width="324" height="40" />
+                      </clipPath>
+                    </defs>
+
+                    <!-- 1. Outer Frame with Drop Shadow & Single-Object Light Field -->
+                    <path id="cap-frame-shadow" d="" fill="#1e2330" filter="url(#cap-drop-shadow)" />
+                    <g clip-path="url(#cap-frame-clip)">
+                      <rect id="cap-frame-hl1" x="16" y="16" width="150" height="48" fill="url(#cap-hl-top)" />
+                      <rect id="cap-frame-hl2" x="16" y="16" width="150" height="48" fill="url(#cap-hl-bot)" />
+                    </g>
+
+                    <!-- 2. Inner Recessed Well with Parallax (+3, +2) Light Field & Dual Inset Shadows -->
+                    <path id="cap-well-base" d="" fill="#1e2330" />
+                    <g clip-path="url(#cap-well-clip)">
+                      <rect id="cap-well-hl1" x="19" y="18" width="150" height="48" fill="url(#cap-hl-top)" />
+                      <rect id="cap-well-hl2" x="19" y="18" width="150" height="48" fill="url(#cap-hl-bot)" />
+                    </g>
+                    <path id="cap-well-inset" d="" fill="#1e2330" filter="url(#cap-inset-shadow)" />
+
+                    <!-- 3. Timer & 6 Symmetric Volume Meter Bars -->
+                    <g id="cap-timer-group">
+                      <text id="sim-timer" x="143" y="40" fill="#e6eaf2" class="capsule-text" dominant-baseline="central">0:00</text>
+                      <g id="sim-bars" fill="#4f8cff">
+                        <rect class="sim-bar" x="205" y="38" width="4" height="4" rx="2" />
+                        <rect class="sim-bar" x="213" y="36" width="4" height="8" rx="2" />
+                        <rect class="sim-bar" x="221" y="33" width="4" height="14" rx="2" />
+                        <rect class="sim-bar" x="229" y="33" width="4" height="14" rx="2" />
+                        <rect class="sim-bar" x="237" y="36" width="4" height="8" rx="2" />
+                        <rect class="sim-bar" x="245" y="38" width="4" height="4" rx="2" />
+                      </g>
+                    </g>
+
+                    <!-- 4. Realtime Fused Preview Text -->
+                    <g id="cap-preview-group" clip-path="url(#cap-preview-clip)" style="display: none;">
+                      <text id="sim-preview-text" x="34" y="74" fill="#e6eaf2" class="capsule-text" dominant-baseline="central">按下模擬聽寫檢視即時串流預覽...</text>
+                    </g>
+
+                    <!-- 5. Error / Retry Text (#ff7b72) -->
+                    <g id="cap-error-group" style="display: none;">
+                      <text id="sim-error-text" x="196" y="40" fill="#ff7b72" text-anchor="middle" class="capsule-text" dominant-baseline="central">網路連線失敗，按快捷鍵重送，點此放棄</text>
+                    </g>
+                  </svg>
+                </div>
+
+                <p id="sim-caption" class="mt-3 text-center text-xs text-muted">
+                  6 條上下對稱音量波（最新音量在中央往外推），支援拖曳記憶座標
+                </p>
+              </div>
+
+              <!-- Interactive Controls -->
+              <div class="mt-4 flex flex-wrap items-center justify-between gap-2.5">
+                <button
+                  id="sim-toggle-btn"
+                  type="button"
+                  class="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3.5 py-2 text-xs font-semibold text-white hover:bg-accentHover transition-colors"
+                >
+                  <i data-lucide="play" class="h-3.5 w-3.5"></i>
+                  <span id="sim-toggle-label">模擬聽寫</span>
+                </button>
+
+                <div class="flex items-center gap-1.5 text-xs text-muted">
+                  <kbd class="rounded border border-borderc bg-surface2 px-2 py-0.5 font-mono text-[11px] text-ink">Right Ctrl</kbd>
+                  <span>切換</span>
+                  <kbd class="rounded border border-borderc bg-surface2 px-2 py-0.5 font-mono text-[11px] text-ink">Esc</kbd>
+                  <span>取消</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dual-Platform Features -->
+    <section id="features" class="py-16 sm:py-20">
+      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 class="text-2xl font-bold tracking-tight text-ink sm:text-3xl">雙端協作，各司其職</h2>
+            <p class="mt-2 text-sm text-muted sm:text-base">
+              統一深色繁體中文介面，設定雲端同步、偏好開關本地儲存。
+            </p>
+          </div>
+          <div class="inline-flex rounded-lg border border-borderc bg-surface p-1 self-start">
+            <button
+              type="button"
+              data-platform="desktop"
+              class="platform-tab-btn tab-active rounded-md border border-transparent px-4 py-1.5 text-xs font-semibold transition-colors"
+            >
+              Windows 桌面端
+            </button>
+            <button
+              type="button"
+              data-platform="web"
+              class="platform-tab-btn tab-inactive rounded-md border border-transparent px-4 py-1.5 text-xs font-semibold transition-colors"
+            >
+              Cloudflare 網頁端
+            </button>
+          </div>
+        </div>
+
+        <!-- Desktop Features Grid -->
+        <div id="features-desktop" class="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="cpu" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">零依賴原生單一執行檔</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              以 Windows 內建 <code class="font-mono text-xs text-ink">.NET Framework 4.x csc.exe</code> 編譯為單一 <code class="font-mono text-xs text-ink">airasr-client.exe</code>，不需安裝 SDK 或外部 DLL，工作列常駐且零彈窗干擾。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="keyboard" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">Raw Input 精準全域快捷鍵</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              嚴格區分左右修飾鍵（預設單擊 <code class="font-mono text-xs text-ink">Right Ctrl</code>），內建 <code class="font-mono text-xs text-ink">RegisterHotKey</code> 衝突偵測、過時按鍵過濾、固定 60 秒上限與 <code class="font-mono text-xs text-ink">Esc</code> 即時取消。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="zap" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">即時串流與自動備援</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              透過 WSS 直連 <code class="font-mono text-xs text-ink">google</code> Gemini Live，句級定稿逐段貼入前景程式；若收到首字前連線失敗且已設單次來源，不中斷錄音自動切回單次轉寫。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="clipboard-check" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">三種貼上與 UIPI 提權偵測</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              支援 <code class="font-mono text-xs text-ink">Ctrl+V</code>、<code class="font-mono text-xs text-ink">Ctrl+Shift+V</code>、<code class="font-mono text-xs text-ink">Shift+Insert</code>；貼上成功還原原剪貼簿，遇提權視窗或失敗時保留結果於剪貼簿。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="rotate-ccw" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">記憶體保留重送不丟話</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              全程記憶體擷取 16 kHz mono PCM16 不寫硬碟。單次傳送逾時、網路失敗或取消時，錄音留在記憶體中，按快捷鍵即可重送，點擊膠囊即可放棄。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="history" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">7 天本地紀錄與 5 秒試錄</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              單一 <code class="font-mono text-xs text-ink">logs.jsonl</code> 自動修剪超過 7 天紀錄並統計累計次數、時長與字數；內建 5 秒膠囊試錄回放，免呼叫 API 即可測試麥克風。
+            </p>
+          </div>
+        </div>
+
+        <!-- Web Features Grid -->
+        <div id="features-web" class="mt-8 hidden grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="scissors" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">大檔 6 分鐘靜音窗切塊</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              <code class="font-mono text-xs text-ink">&lt;= 12 MB</code> 常見音檔直接原檔透傳；超過時由 Web Audio API 解碼為 16 kHz WAV，以 500/300/150 ms 滑動窗尋低能量點切塊並即時追加結果。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="shield-check" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">HttpOnly Cookie 防閃爍驗證</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              單一環境變數 <code class="font-mono text-xs text-ink">AUTH_TOKEN</code> 簽發 30 天 SHA-256 衍生 <code class="font-mono text-xs text-ink">HttpOnly</code> Cookie，未登入由 Hono 直接 302 導向登入頁，搭配完整 CSP 安全標頭。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="file-audio" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">整合式轉寫工作台</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              並排單次錄音（60 秒上限 + 5 秒麥克風測試）與拖曳音檔轉寫，自動攔截 <code class="font-mono text-xs text-ink">&lt; 1.0s</code> 或 <code class="font-mono text-xs text-ink">&lt; -60 dBFS</code> 無效音訊，結果框直接可編輯並支援一鍵還原。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="database" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">極簡 Workers KV 節流寫入</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              雲端僅存單一 <code class="font-mono text-xs text-ink">settings</code> JSON，手動儲存搭配 dirty-check（無變更略過寫入）與 2 秒按鈕冷卻；轉寫頁開關存於 <code class="font-mono text-xs text-ink">localStorage</code>，零額外寫入。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="clock" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">自動時間戳粒度與規則分行</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              介面僅需單一時間戳開關，後端自動依實測最佳粒度對應：<code class="font-mono text-xs text-ink">mistral</code> 採 <code class="font-mono text-xs text-ink">segment</code>，<code class="font-mono text-xs text-ink">groq</code> 與 <code class="font-mono text-xs text-ink">google</code> 採 <code class="font-mono text-xs text-ink">word</code> 結合規則分行。
+            </p>
+          </div>
+
+          <div class="card-surface rounded-xl p-5">
+            <div class="mb-3 inline-flex h-10 w-10 items-center justify-center rounded-lg bg-accent/15 text-accent">
+              <i data-lucide="book-open" class="h-5 w-5"></i>
+            </div>
+            <h3 class="text-base font-semibold text-ink">單框詞彙表與標籤管理</h3>
+            <p class="mt-2 text-sm leading-relaxed text-muted">
+              支援中英文逗號與換行貼上自動去重，底層以一行一詞儲存於 KV，並自動轉譯為各供應商專屬詞彙參數（<code class="font-mono text-xs text-ink">prompt</code> / <code class="font-mono text-xs text-ink">custom_vocabulary</code> / <code class="font-mono text-xs text-ink">context_bias</code>）。
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Provider Matrix Section -->
+    <section id="providers" class="border-t border-borderc/60 bg-surface/35 py-16 sm:py-20">
+      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+        <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 class="text-2xl font-bold tracking-tight text-ink sm:text-3xl">供應商與預設模型矩陣</h2>
+            <p class="mt-2 text-sm text-muted sm:text-base">
+              內建各供應商官方端點與預設模型，僅需填入 API Key 即可使用。
+            </p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button type="button" data-provider-filter="all" class="provider-filter-btn tab-active rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors">全部</button>
+            <button type="button" data-provider-filter="single" class="provider-filter-btn tab-inactive rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors">單次轉寫</button>
+            <button type="button" data-provider-filter="realtime" class="provider-filter-btn tab-inactive rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors">即時串流</button>
+            <button type="button" data-provider-filter="polish" class="provider-filter-btn tab-inactive rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors">文字潤飾</button>
+          </div>
+        </div>
+
+        <div class="mt-8 overflow-x-auto rounded-xl border border-borderc bg-surface">
+          <table class="w-full min-w-[680px] border-collapse text-left text-sm">
+            <thead>
+              <tr class="border-b border-borderc bg-surface2/80 text-xs font-semibold uppercase tracking-wider text-muted">
+                <th class="px-4 py-3.5">供應商</th>
+                <th class="px-4 py-3.5">類型</th>
+                <th class="px-4 py-3.5">預設模型</th>
+                <th class="px-4 py-3.5">詞彙 / 參數</th>
+                <th class="px-4 py-3.5">時間戳粒度</th>
+                <th class="px-4 py-3.5">語言與特性</th>
+              </tr>
+            </thead>
+            <tbody id="provider-table-body" class="divide-y divide-borderc/70 text-ink">
+              <!-- Populated by script -->
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Google Mutual Exclusion Note -->
+        <div class="mt-4 flex items-start gap-3 rounded-xl border border-warn/30 bg-warn/5 p-4 text-xs leading-relaxed text-muted">
+          <i data-lucide="info" class="mt-0.5 h-4 w-4 shrink-0 text-warn"></i>
+          <div>
+            <span class="font-semibold text-ink">Google 單次轉寫互斥規則：</span>
+            系統依 <code class="font-mono text-ink">smart &gt; 時間戳 &gt; 詞彙</code> 優先序自動處理（<code class="font-mono text-ink">smart</code> 模式不可啟用時間戳；<code class="font-mono text-ink">verbatim</code> 開啟時間戳時不帶入詞彙）。所有上游遇 HTTP <code class="font-mono text-ink">429</code> 一律不重試並即時回傳 <code class="font-mono text-ink">rate_limit</code>。
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture & API Section -->
+    <section id="architecture" class="border-t border-borderc/60 py-16 sm:py-20">
+      <div class="mx-auto max-w-6xl px-4 sm:px-6">
+        <div class="max-w-2xl">
+          <h2 class="text-2xl font-bold tracking-tight text-ink sm:text-3xl">精簡系統架構與 API</h2>
+          <p class="mt-2 text-sm text-muted sm:text-base">
+            桌面端直連上游 API 換取最低延遲與即時 WebSocket 串流，僅於啟動或手動同步時讀取雲端 KV；網頁端透過單一 Hono Worker 代理轉寫與安全驗證。
+          </p>
+        </div>
+
+        <!-- Visual Flow Diagram -->
+        <div class="mt-8 grid gap-4 lg:grid-cols-3">
+          <div class="card-surface flex flex-col justify-between rounded-xl p-5">
+            <div>
+              <div class="flex items-center justify-between">
+                <span class="rounded bg-accent/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-accent">Client</span>
+                <i data-lucide="monitor" class="h-4 w-4 text-muted"></i>
+              </div>
+              <h3 class="mt-3 text-base font-semibold text-ink">WinForms 本地桌面端</h3>
+              <ul class="mt-3 space-y-1.5 text-xs text-muted">
+                <li>• Raw Input 全域快捷鍵（切換 / 60s）</li>
+                <li>• GDI+ 懸浮膠囊（單次 / 即時 / 錯誤）</li>
+                <li>• 16 kHz WAV 記憶體錄音與三種貼上</li>
+                <li>• 本地 <code class="font-mono text-ink">local_config.json</code> &amp; 7 天 <code class="font-mono text-ink">logs.jsonl</code></li>
+              </ul>
+            </div>
+            <div class="mt-4 border-t border-borderc/70 pt-3 font-mono text-[11px] text-accent">
+              GET /api/settings (Bearer) ⇄ 雲端同步
+            </div>
+          </div>
+
+          <div class="card-surface flex flex-col justify-between rounded-xl p-5">
+            <div>
+              <div class="flex items-center justify-between">
+                <span class="rounded bg-success/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-success">Cloudflare Pages</span>
+                <i data-lucide="cloud" class="h-4 w-4 text-muted"></i>
+              </div>
+              <h3 class="mt-3 text-base font-semibold text-ink">Hono Worker + Preact + KV</h3>
+              <ul class="mt-3 space-y-1.5 text-xs text-muted">
+                <li>• <code class="font-mono text-ink">esbuild</code> 打包 <code class="font-mono text-ink">_worker.js</code> 與前端 bundle</li>
+                <li>• Cookie / Bearer 驗證與 Zod 請求檢核</li>
+                <li>• <code class="font-mono text-ink">SETTINGS_KV</code> 單一 Key (<code class="font-mono text-ink">"settings"</code>)</li>
+                <li>• 代理網頁端單次轉寫、音檔分塊與潤飾</li>
+              </ul>
+            </div>
+            <div class="mt-4 border-t border-borderc/70 pt-3 font-mono text-[11px] text-success">
+              HttpOnly Cookie (30d) + CSP 安全標頭
+            </div>
+          </div>
+
+          <div class="card-surface flex flex-col justify-between rounded-xl p-5">
+            <div>
+              <div class="flex items-center justify-between">
+                <span class="rounded bg-warn/15 px-2.5 py-0.5 font-mono text-xs font-semibold text-warn">Upstream APIs</span>
+                <i data-lucide="audio-waveform" class="h-4 w-4 text-muted"></i>
+              </div>
+              <h3 class="mt-3 text-base font-semibold text-ink">語音轉寫與潤飾模型</h3>
+              <ul class="mt-3 space-y-1.5 text-xs text-muted">
+                <li>• 單次：<code class="font-mono text-ink">groq</code> / <code class="font-mono text-ink">google</code> / <code class="font-mono text-ink">mistral</code></li>
+                <li>• 即時：<code class="font-mono text-ink">google</code> Gemini Live WSS（桌面直連）</li>
+                <li>• 潤飾：<code class="font-mono text-ink">openai</code> 相容 <code class="font-mono text-ink">/chat/completions</code></li>
+                <li>• 20s 逾時保護，失敗靜默退回原文</li>
+              </ul>
+            </div>
+            <div class="mt-4 border-t border-borderc/70 pt-3 font-mono text-[11px] text-warn">
+              桌面直連低延遲 · 網頁由 Worker 代理
+            </div>
+          </div>
+        </div>
+
+        <!-- Expandable API Reference -->
+        <div class="mt-6 rounded-xl border border-borderc bg-surface">
+          <button
+            id="api-toggle-btn"
+            type="button"
+            class="flex w-full items-center justify-between px-5 py-4 text-left hover:bg-surface2/50 transition-colors rounded-xl"
+            aria-expanded="false"
+          >
+            <div class="flex items-center gap-2.5">
+              <i data-lucide="route" class="h-4 w-4 text-accent"></i>
+              <span class="text-sm font-semibold text-ink">查看 7 支 Cloudflare Pages API 端點與 KV 消耗</span>
+            </div>
+            <i id="api-chevron" data-lucide="chevron-down" class="h-4 w-4 text-muted transition-transform duration-200"></i>
+          </button>
+
+          <div id="api-panel" class="hidden border-t border-borderc px-5 pb-5 pt-3">
+            <div class="overflow-x-auto">
+              <table class="w-full min-w-[560px] text-left text-xs">
+                <thead>
+                  <tr class="border-b border-borderc/70 text-muted">
+                    <th class="py-2 pr-4 font-semibold">端點</th>
+                    <th class="py-2 pr-4 font-semibold">用途</th>
+                    <th class="py-2 font-semibold text-right">KV 消耗</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-borderc/50 text-ink">
+                  <tr>
+                    <td class="py-2.5 pr-4 font-mono text-success">GET /api/health</td>
+                    <td class="py-2.5 pr-4 text-muted">健康檢查（免驗證）</td>
+                    <td class="py-2.5 text-right font-mono">0</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 pr-4 font-mono text-accent">POST /api/login</td>
+                    <td class="py-2.5 pr-4 text-muted">驗證 AUTH_TOKEN 並寫入 30 天 SHA-256 HttpOnly Cookie</td>
+                    <td class="py-2.5 text-right font-mono">0</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 pr-4 font-mono text-accent">POST /api/logout</td>
+                    <td class="py-2.5 pr-4 text-muted">清除登入 Cookie</td>
+                    <td class="py-2.5 text-right font-mono">0</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 pr-4 font-mono text-success">GET /api/settings</td>
+                    <td class="py-2.5 pr-4 text-muted">網頁與桌面端共用讀取雲端設定</td>
+                    <td class="py-2.5 text-right font-mono">1 Read</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 pr-4 font-mono text-warn">PUT /api/settings</td>
+                    <td class="py-2.5 pr-4 text-muted">儲存雲端設定（dirty-check 無變更時略過寫入）</td>
+                    <td class="py-2.5 text-right font-mono">1 Read + 0~1 Write</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 pr-4 font-mono text-accent">POST /api/transcribe</td>
+                    <td class="py-2.5 pr-4 text-muted">單次錄音／音檔（原檔透傳或切塊）轉寫代理</td>
+                    <td class="py-2.5 text-right font-mono">1 Read</td>
+                  </tr>
+                  <tr>
+                    <td class="py-2.5 pr-4 font-mono text-accent">POST /api/polish</td>
+                    <td class="py-2.5 pr-4 text-muted">OpenAI 相容文字潤飾代理（僅用於單次音訊轉寫）</td>
+                    <td class="py-2.5 text-right font-mono">1 Read</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Install & Deploy Section -->
+    <section id="install" class="border-t border-borderc/60 bg-surface/35 py-16 sm:py-20">
+      <div class="mx-auto max-w-4xl px-4 sm:px-6">
+        <div class="text-center">
+          <h2 class="text-2xl font-bold tracking-tight text-ink sm:text-3xl">幾分鐘內完成部署與安裝</h2>
+          <p class="mt-2 text-sm text-muted sm:text-base">
+            Windows 10 1803+ 單行 PowerShell 即可自動下載並以系統內建編譯器建置桌面端。
+          </p>
+        </div>
+
+        <!-- Install Tabs -->
+        <div class="mt-8 flex flex-wrap justify-center gap-2">
+          <button type="button" data-install-tab="win-one" class="install-tab-btn tab-active rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors">Windows 一鍵安裝</button>
+          <button type="button" data-install-tab="cf-pages" class="install-tab-btn tab-inactive rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors">Cloudflare Pages 部署</button>
+          <button type="button" data-install-tab="local-dev" class="install-tab-btn tab-inactive rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors">本地編譯與測試</button>
+          <button type="button" data-install-tab="kv-backup" class="install-tab-btn tab-inactive rounded-lg border px-3.5 py-2 text-xs font-semibold transition-colors">KV 備份與還原</button>
+        </div>
+
+        <!-- Install Card -->
+        <div class="card-surface mt-5 rounded-2xl p-5 sm:p-6">
+          <div class="flex items-center justify-between gap-3">
+            <div>
+              <h3 id="install-title" class="text-sm font-semibold text-ink">PowerShell 單行安裝／更新（Windows 10 1803+）</h3>
+              <p id="install-desc" class="mt-1 text-xs text-muted">
+                自動下載原始碼並於目前目錄下的 .\airasr\ 編譯 airasr-client.exe；重複執行即可原地更新並保留設定與紀錄檔。
+              </p>
+            </div>
+            <button
+              id="copy-cmd-btn"
+              type="button"
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-borderc bg-surface2 px-3 py-1.5 text-xs font-medium text-ink hover:border-accent/70 hover:text-accent transition-colors"
+            >
+              <i data-lucide="copy" class="h-3.5 w-3.5"></i>
+              <span id="copy-cmd-label">複製指令</span>
+            </button>
+          </div>
+
+          <pre class="mt-4 overflow-x-auto rounded-xl border border-borderc bg-[#0b0d11] p-4 font-mono text-xs leading-relaxed text-ink"><code id="install-code">irm https://raw.githubusercontent.com/Artin0123/airasr/master/client/build.ps1 | iex</code></pre>
+
+          <div id="install-notes" class="mt-4 rounded-lg border border-borderc/70 bg-surface2/40 px-4 py-3 text-xs leading-relaxed text-muted">
+            需具備系統內建 <code class="font-mono text-ink">tar.exe</code> 與 <code class="font-mono text-ink">.NET Framework 4.x csc.exe</code>。更新時會自動保留同目錄的 <code class="font-mono text-ink">local_config.json</code>、<code class="font-mono text-ink">cloud_cache.json</code> 與 <code class="font-mono text-ink">logs.jsonl</code>。
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer class="border-t border-borderc bg-bg py-8">
+    <div class="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-4 text-xs text-muted sm:flex-row sm:px-6">
+      <div class="flex items-center gap-2">
+        <span class="font-semibold text-ink">airasr</span>
+        <span>·</span>
+        <span>Cloudflare Pages + KV + WinForms 語音轉寫系統</span>
+      </div>
+      <div class="flex flex-wrap items-center gap-4">
+        <a href="https://github.com/Artin0123/airasr" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors">GitHub 儲存庫</a>
+        <a href="https://github.com/Artin0123/airasr/blob/master/docs/cf-winforms-plan.md" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors">架構計畫書</a>
+        <a href="https://github.com/Artin0123/airasr/blob/master/docs/provider-and-tech-notes.md" target="_blank" rel="noopener noreferrer" class="hover:text-ink transition-colors">供應商技術規格</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Toast Notification -->
+  <div
+    id="toast"
+    role="status"
+    aria-live="polite"
+    class="pointer-events-none fixed bottom-5 right-5 z-50 translate-y-3 rounded-lg border border-borderc bg-surface2 px-4 py-2.5 text-xs font-medium text-ink opacity-0 shadow-xl transition-all duration-200"
+  >
+    已複製到剪貼簿
+  </div>
+
+  <script>
+    (function () {
+      if (window.lucide) {
+        window.lucide.createIcons();
+      }
+
+      // Mobile Navigation Toggle
+      const mobileMenuBtn = document.getElementById('mobile-menu-btn');
+      const mobileMenu = document.getElementById('mobile-menu');
+      if (mobileMenuBtn && mobileMenu) {
+        mobileMenuBtn.addEventListener('click', () => {
+          const isHidden = mobileMenu.classList.toggle('hidden');
+          mobileMenuBtn.setAttribute('aria-expanded', String(!isHidden));
+        });
+        document.querySelectorAll('.mobile-nav-link').forEach((link) => {
+          link.addEventListener('click', () => {
+            mobileMenu.classList.add('hidden');
+            mobileMenuBtn.setAttribute('aria-expanded', 'false');
+          });
+        });
+      }
+
+      // Toast helper
+      const toastEl = document.getElementById('toast');
+      let toastTimer = null;
+      function showToast(msg) {
+        if (!toastEl) return;
+        toastEl.textContent = msg;
+        toastEl.classList.remove('opacity-0', 'translate-y-3');
+        toastEl.classList.add('opacity-100', 'translate-y-0');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          toastEl.classList.remove('opacity-100', 'translate-y-0');
+          toastEl.classList.add('opacity-0', 'translate-y-3');
+        }, 2000);
+      }
+
+      // 1. Interactive Capsule Simulator (Exact CapsuleRenderer.cs & CapsuleForm.cs Geometry)
+      const simState = {
+        mode: 'realtime',
+        running: false,
+        elapsed: 0,
+        intervalId: null,
+        charIdx: 0,
+      };
+
+      const realtimePhrases = [
+        '按下 Right Ctrl 開始即時串流聽寫，',
+        '上下膠囊以半徑 10 凹弧融合成一條無接縫路徑，',
+        '收到句級定稿就會逐段自動貼入前景程式。',
+      ];
+
+      const modeMeta = {
+        single: {
+          dim: '150 × 48 px',
+          caption: '單次膠囊：寬 4 px 浮凸外框與同心內凹區，6 條對稱音量波由中央往兩側擴散',
+        },
+        realtime: {
+          dim: '360 × 82 px',
+          caption: '即時融合膠囊：上下重疊 14 px，左右以半徑 10 px（內凹 14 px）凹弧融合成單一路徑，整體受光無接縫',
+        },
+        error: {
+          dim: '300 × 48 px',
+          caption: '錯誤與重送：底色不變，以亮紅文字置中提示；單次失敗保留記憶體錄音供快捷鍵重送',
+        },
+      };
+
+      // Exact geometry helpers matching CapsuleRenderer.cs
+      function buildRoundRectPath(x, y, w, h, r) {
+        const cr = Math.min(r, w / 2, h / 2);
+        return [
+          `M ${x + cr} ${y}`,
+          `H ${x + w - cr}`,
+          `A ${cr} ${cr} 0 0 1 ${x + w} ${y + cr}`,
+          `V ${y + h - cr}`,
+          `A ${cr} ${cr} 0 0 1 ${x + w - cr} ${y + h}`,
+          `H ${x + cr}`,
+          `A ${cr} ${cr} 0 0 1 ${x} ${y + h - cr}`,
+          `V ${y + cr}`,
+          `A ${cr} ${cr} 0 0 1 ${x + cr} ${y}`,
+          'Z',
+        ].join(' ');
+      }
+
+      // Exact port of CapsuleRenderer.CreateFusedPath:
+      // Concave fillet centers at (cx ± (topHalf + filletR), botTop - filletR)
+      // For inner well: topHalf - rim, topR - rim, botTop + rim, botBottom - rim, botHalf - rim, botR - rim, filletR + rim
+      function buildFusedPath(cx, topY, topHalf, topR, botTop, botBottom, botHalf, botR, filletR) {
+        const fcy = botTop - filletR;
+        const fcxR = cx + topHalf + filletR;
+        const fcxL = cx - topHalf - filletR;
+        return [
+          `M ${cx - topHalf + topR} ${topY}`,
+          `H ${cx + topHalf - topR}`,
+          `A ${topR} ${topR} 0 0 1 ${cx + topHalf} ${topY + topR}`,
+          `V ${fcy}`,
+          // Right concave fillet: sweep-flag=0 curves inward smoothly to (fcxR, botTop)
+          `A ${filletR} ${filletR} 0 0 0 ${fcxR} ${botTop}`,
+          `H ${cx + botHalf - botR}`,
+          `A ${botR} ${botR} 0 0 1 ${cx + botHalf} ${botTop + botR}`,
+          `V ${botBottom - botR}`,
+          `A ${botR} ${botR} 0 0 1 ${cx + botHalf - botR} ${botBottom}`,
+          `H ${cx - botHalf + botR}`,
+          `A ${botR} ${botR} 0 0 1 ${cx - botHalf} ${botBottom - botR}`,
+          `V ${botTop + botR}`,
+          `A ${botR} ${botR} 0 0 1 ${cx - botHalf + botR} ${botTop}`,
+          `H ${fcxL}`,
+          // Left concave fillet: sweep-flag=0 curves upward smoothly to (cx - topHalf, fcy)
+          `A ${filletR} ${filletR} 0 0 0 ${cx - topHalf} ${fcy}`,
+          `V ${topY + topR}`,
+          `A ${topR} ${topR} 0 0 1 ${cx - topHalf + topR} ${topY}`,
+          'Z',
+        ].join(' ');
+      }
+
+      const capFrameShadow = document.getElementById('cap-frame-shadow');
+      const capFrameClipPath = document.getElementById('cap-frame-clip-path');
+      const capWellBase = document.getElementById('cap-well-base');
+      const capWellClipPath = document.getElementById('cap-well-clip-path');
+      const capWellInset = document.getElementById('cap-well-inset');
+      const capFrameHl1 = document.getElementById('cap-frame-hl1');
+      const capFrameHl2 = document.getElementById('cap-frame-hl2');
+      const capWellHl1 = document.getElementById('cap-well-hl1');
+      const capWellHl2 = document.getElementById('cap-well-hl2');
+      const capTimerGroup = document.getElementById('cap-timer-group');
+      const capPreviewGroup = document.getElementById('cap-preview-group');
+      const capErrorGroup = document.getElementById('cap-error-group');
+      const simTimer = document.getElementById('sim-timer');
+      const simPreviewText = document.getElementById('sim-preview-text');
+      const simErrorText = document.getElementById('sim-error-text');
+      const simBars = Array.from(document.querySelectorAll('#sim-bars .sim-bar'));
+      const capsuleDimBadge = document.getElementById('capsule-dim-badge');
+      const simCaption = document.getElementById('sim-caption');
+      const simToggleBtn = document.getElementById('sim-toggle-btn');
+      const simToggleLabel = document.getElementById('sim-toggle-label');
+      const capsuleModeBtns = Array.from(document.querySelectorAll('.capsule-mode-btn'));
+
+      const errorMessages = [
+        '網路連線失敗，按快捷鍵重送，點此放棄',
+        '貼上失敗，文字已留在剪貼簿',
+        '已取消傳送，按快捷鍵重送，點此放棄',
+      ];
+      let errorMsgIdx = 0;
+
+      // Constants from CapsuleForm.cs / CapsuleRenderer.cs (centered in 392x114 SVG canvas)
+      const SVG_CX = 196;
+      const TOP_Y = 16;
+      const SINGLE_W = 150;
+      const SINGLE_H = 48;
+      const RT_W = 360;
+      const RT_H = 82;
+      const ERR_W = 300;
+      const RADIUS = 10;
+      const RIM = 4;
+      const FILLET_R = 10;
+      const OVERLAP = 14;
+      const PARALLAX_X = 3;
+      const PARALLAX_Y = 2;
+
+      function setLightBoxes(x, y, w, h) {
+        [capFrameHl1, capFrameHl2].forEach((el) => {
+          if (!el) return;
+          el.setAttribute('x', String(x));
+          el.setAttribute('y', String(y));
+          el.setAttribute('width', String(w));
+          el.setAttribute('height', String(h));
+        });
+        [capWellHl1, capWellHl2].forEach((el) => {
+          if (!el) return;
+          el.setAttribute('x', String(x + PARALLAX_X));
+          el.setAttribute('y', String(y + PARALLAX_Y));
+          el.setAttribute('width', String(w));
+          el.setAttribute('height', String(h));
+        });
+      }
+
+      function setBarHeights(heights) {
+        const cy = TOP_Y + SINGLE_H / 2;
+        simBars.forEach((bar, idx) => {
+          const h = Math.max(4, Math.min(20, heights[idx]));
+          bar.setAttribute('height', String(h));
+          bar.setAttribute('y', String(cy - h / 2));
+        });
+      }
+
+      function formatTime(sec) {
+        const clamped = Math.min(60, Math.floor(sec));
+        const m = Math.floor(clamped / 60);
+        const s = clamped % 60;
+        return `${m}:${String(s).padStart(2, '0')}`;
+      }
+
+      function setIdleBars() {
+        setBarHeights([4, 8, 13, 13, 8, 4]);
+      }
+
+      function stopSim() {
+        if (simState.intervalId) {
+          clearInterval(simState.intervalId);
+          simState.intervalId = null;
+        }
+        simState.running = false;
+        if (simToggleLabel) {
+          simToggleLabel.textContent = simState.mode === 'error' ? '切換錯誤提示' : '模擬聽寫';
+        }
+        setIdleBars();
+      }
+
+      function renderCapsuleMode() {
+        stopSim();
+        simState.elapsed = 0;
+        simState.charIdx = 0;
+        if (simTimer) simTimer.textContent = '0:00';
+
+        capsuleModeBtns.forEach((btn) => {
+          const active = btn.dataset.capsuleMode === simState.mode;
+          btn.classList.toggle('tab-active', active);
+          btn.classList.toggle('tab-inactive', !active);
+        });
+
+        const meta = modeMeta[simState.mode];
+        if (capsuleDimBadge) capsuleDimBadge.textContent = meta.dim;
+        if (simCaption) simCaption.textContent = meta.caption;
+
+        let frameD = '';
+        let wellD = '';
+
+        if (simState.mode === 'realtime') {
+          const topHalf = SINGLE_W / 2;
+          const botHalf = RT_W / 2;
+          const botTop = TOP_Y + (SINGLE_H - OVERLAP);
+          const botBottom = TOP_Y + RT_H;
+          frameD = buildFusedPath(SVG_CX, TOP_Y, topHalf, RADIUS, botTop, botBottom, botHalf, RADIUS, FILLET_R);
+          wellD = buildFusedPath(
+            SVG_CX,
+            TOP_Y + RIM,
+            topHalf - RIM,
+            RADIUS - RIM,
+            botTop + RIM,
+            botBottom - RIM,
+            botHalf - RIM,
+            RADIUS - RIM,
+            FILLET_R + RIM,
+          );
+          setLightBoxes(SVG_CX - botHalf, TOP_Y, RT_W, RT_H);
+          capTimerGroup.style.display = '';
+          capPreviewGroup.style.display = '';
+          capErrorGroup.style.display = 'none';
+          if (simPreviewText) simPreviewText.textContent = '按下模擬聽寫，檢視融合預覽膠囊即時串流…';
+          if (simToggleLabel) simToggleLabel.textContent = '模擬聽寫';
+        } else if (simState.mode === 'error') {
+          const x = SVG_CX - ERR_W / 2;
+          frameD = buildRoundRectPath(x, TOP_Y, ERR_W, SINGLE_H, RADIUS);
+          wellD = buildRoundRectPath(x + RIM, TOP_Y + RIM, ERR_W - 2 * RIM, SINGLE_H - 2 * RIM, RADIUS - RIM);
+          setLightBoxes(x, TOP_Y, ERR_W, SINGLE_H);
+          capTimerGroup.style.display = 'none';
+          capPreviewGroup.style.display = 'none';
+          capErrorGroup.style.display = '';
+          if (simToggleLabel) simToggleLabel.textContent = '切換錯誤提示';
+        } else {
+          const x = SVG_CX - SINGLE_W / 2;
+          frameD = buildRoundRectPath(x, TOP_Y, SINGLE_W, SINGLE_H, RADIUS);
+          wellD = buildRoundRectPath(x + RIM, TOP_Y + RIM, SINGLE_W - 2 * RIM, SINGLE_H - 2 * RIM, RADIUS - RIM);
+          setLightBoxes(x, TOP_Y, SINGLE_W, SINGLE_H);
+          capTimerGroup.style.display = '';
+          capPreviewGroup.style.display = 'none';
+          capErrorGroup.style.display = 'none';
+          if (simToggleLabel) simToggleLabel.textContent = '模擬聽寫';
+        }
+
+        [capFrameShadow, capFrameClipPath].forEach((el) => {
+          if (el) el.setAttribute('d', frameD);
+        });
+        [capWellBase, capWellClipPath, capWellInset].forEach((el) => {
+          if (el) el.setAttribute('d', wellD);
+        });
+      }
+
+      capsuleModeBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          simState.mode = btn.dataset.capsuleMode || 'realtime';
+          renderCapsuleMode();
+        });
+      });
+
+      if (simToggleBtn) {
+        simToggleBtn.addEventListener('click', () => {
+          if (simState.mode === 'error') {
+            errorMsgIdx = (errorMsgIdx + 1) % errorMessages.length;
+            if (simErrorText) simErrorText.textContent = errorMessages[errorMsgIdx];
+            return;
+          }
+
+          if (simState.running) {
+            stopSim();
+            if (simState.mode === 'realtime' && simPreviewText) {
+              simPreviewText.textContent = '已完成句級定稿並貼入前景程式。';
+            }
+            return;
+          }
+
+          simState.running = true;
+          simState.elapsed = 0;
+          simState.charIdx = 0;
+          if (simToggleLabel) simToggleLabel.textContent = '停止模擬';
+
+          let hist = [5, 7, 10];
+          const fullStream = realtimePhrases.join('');
+
+          simState.intervalId = setInterval(() => {
+            simState.elapsed += 0.15;
+            if (simState.elapsed >= 60) {
+              stopSim();
+              return;
+            }
+            if (simTimer) simTimer.textContent = formatTime(simState.elapsed);
+
+            const newest = Math.floor(6 + Math.random() * 15);
+            hist = [newest, hist[0], hist[1]];
+            // Symmetric outward wave: [oldest, mid, newest, newest, mid, oldest]
+            setBarHeights([hist[2], hist[1], hist[0], hist[0], hist[1], hist[2]]);
+
+            if (simState.mode === 'realtime' && simPreviewText) {
+              simState.charIdx = Math.min(fullStream.length, simState.charIdx + 1);
+              const slice = fullStream.slice(0, simState.charIdx);
+              if (slice.length > 21) {
+                simPreviewText.textContent = '…' + slice.slice(-21);
+              } else {
+                simPreviewText.textContent = slice || '聆聽中...';
+              }
+            }
+          }, 150);
+        });
+      }
+
+      // Initialize directly in realtime fused mode so the signature merged silhouette is immediately visible
+      renderCapsuleMode();
+
+      // 2. Dual-Platform Feature Tabs
+      const platformBtns = Array.from(document.querySelectorAll('.platform-tab-btn'));
+      const desktopGrid = document.getElementById('features-desktop');
+      const webGrid = document.getElementById('features-web');
+
+      platformBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.dataset.platform;
+          platformBtns.forEach((b) => {
+            const active = b.dataset.platform === target;
+            b.classList.toggle('tab-active', active);
+            b.classList.toggle('tab-inactive', !active);
+          });
+          if (target === 'desktop') {
+            desktopGrid.classList.remove('hidden');
+            webGrid.classList.add('hidden');
+          } else {
+            desktopGrid.classList.add('hidden');
+            webGrid.classList.remove('hidden');
+          }
+        });
+      });
+
+      // 3. Provider Matrix Data & Filtering
+      const providers = [
+        {
+          name: 'groq',
+          category: 'single',
+          typeLabel: '單次轉寫',
+          model: 'whisper-large-v3',
+          vocab: 'prompt（逗號串接）',
+          ts: 'word + 規則分行',
+          notes: '自動 / 中文 (zh) / 英文 (en)；指定語言具強制辨識效果',
+        },
+        {
+          name: 'google',
+          category: 'single',
+          typeLabel: '單次轉寫',
+          model: 'gemini-transcribe-1',
+          vocab: 'custom_vocabulary（陣列）',
+          ts: 'word + 規則分行',
+          notes: '自動 / cmn-Hant-TW / cmn-Hans-CN / en-US；支援 verbatim / smart',
+        },
+        {
+          name: 'mistral',
+          category: 'single',
+          typeLabel: '單次轉寫',
+          model: 'voxtral-small-transcribe-3',
+          vocab: 'context_bias（多欄位）',
+          ts: 'segment',
+          notes: '自動 / 中文 (zh) / 英文 (en)；分句邊界準確',
+        },
+        {
+          name: 'google (Live)',
+          category: 'realtime',
+          typeLabel: '即時串流（桌面專用）',
+          model: 'gemini-transcribe-live-1',
+          vocab: 'customVocabulary（陣列）',
+          ts: '無',
+          notes: 'WSS 直連 16 kHz mono PCM16（每 100 ms 送 3200 bytes）',
+        },
+        {
+          name: 'openai 格式',
+          category: 'polish',
+          typeLabel: '文字潤飾（後處理）',
+          model: '使用者自訂模型',
+          vocab: 'Base URL + /chat/completions',
+          ts: '—',
+          notes: 'Authorization: Bearer 驗證；逾時 20 秒或錯誤靜默退回原文',
+        },
+      ];
+
+      const providerTbody = document.getElementById('provider-table-body');
+      const providerFilterBtns = Array.from(document.querySelectorAll('.provider-filter-btn'));
+
+      function renderProviders(filter) {
+        if (!providerTbody) return;
+        const rows = filter === 'all' ? providers : providers.filter((p) => p.category === filter);
+        providerTbody.innerHTML = rows
+          .map((p) => {
+            const badgeClass =
+              p.category === 'realtime'
+                ? 'bg-success/15 text-success'
+                : p.category === 'polish'
+                  ? 'bg-warn/15 text-warn'
+                  : 'bg-accent/15 text-accent';
+            return `
+              <tr class="hover:bg-surface2/40 transition-colors">
+                <td class="px-4 py-3.5 font-mono font-semibold text-ink">${p.name}</td>
+                <td class="px-4 py-3.5"><span class="inline-block rounded px-2 py-0.5 text-xs font-medium ${badgeClass}">${p.typeLabel}</span></td>
+                <td class="px-4 py-3.5 font-mono text-xs text-ink">${p.model}</td>
+                <td class="px-4 py-3.5 font-mono text-xs text-muted">${p.vocab}</td>
+                <td class="px-4 py-3.5 font-mono text-xs text-muted">${p.ts}</td>
+                <td class="px-4 py-3.5 text-xs text-muted">${p.notes}</td>
+              </tr>
+            `;
+          })
+          .join('');
+      }
+
+      providerFilterBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const filter = btn.dataset.providerFilter || 'all';
+          providerFilterBtns.forEach((b) => {
+            const active = b.dataset.providerFilter === filter;
+            b.classList.toggle('tab-active', active);
+            b.classList.toggle('tab-inactive', !active);
+          });
+          renderProviders(filter);
+        });
+      });
+
+      renderProviders('all');
+
+      // 4. API Reference Accordion
+      const apiToggleBtn = document.getElementById('api-toggle-btn');
+      const apiPanel = document.getElementById('api-panel');
+      const apiChevron = document.getElementById('api-chevron');
+      if (apiToggleBtn && apiPanel) {
+        apiToggleBtn.addEventListener('click', () => {
+          const isHidden = apiPanel.classList.toggle('hidden');
+          apiToggleBtn.setAttribute('aria-expanded', String(!isHidden));
+          if (apiChevron) {
+            apiChevron.style.transform = isHidden ? 'rotate(0deg)' : 'rotate(180deg)';
+          }
+        });
+      }
+
+      // 5. Install & Deploy Tabs + Copy Button
+      const installConfigs = {
+        'win-one': {
+          title: 'PowerShell 單行安裝／更新（Windows 10 1803+）',
+          desc: '自動下載原始碼並於目前目錄下的 .\\airasr\\ 編譯 airasr-client.exe；重複執行即可原地更新並保留設定與紀錄檔。',
+          code: 'irm https://raw.githubusercontent.com/Artin0123/airasr/master/client/build.ps1 | iex',
+          notes:
+            '需具備系統內建 tar.exe 與 .NET Framework 4.x csc.exe。更新時會自動保留同目錄的 local_config.json、cloud_cache.json 與 logs.jsonl。',
+        },
+        'cf-pages': {
+          title: '部署網頁與後端至 Cloudflare Pages',
+          desc: '不依賴 wrangler.toml，直接在 Cloudflare Pages 控制台綁定 KV 與環境變數即可部署。',
+          code: 'git clone https://github.com/Artin0123/airasr.git\ncd airasr\nnpm install\nnpm run build',
+          notes:
+            'Cloudflare Pages 設定：Build command 填 npm run build、Output directory 填 public；於控制台新增 KV Binding SETTINGS_KV 與環境變數 AUTH_TOKEN。',
+        },
+        'local-dev': {
+          title: '本地開發、檢查與自動化測試',
+          desc: '使用 esbuild 建置前後端、Biome 靜態檢查、node --test 與桌面端 C# 單元測試。',
+          code: '# 啟動本地 Pages 開發伺服器\nnpm run dev\n\n# 靜態檢查、型別檢查與後端測試\nnpm run check && npm test\n\n# Windows 桌面端本地編譯與單元測試\n.\\client\\build.ps1\n.\\client\\test.ps1',
+          notes:
+            '桌面端本地編譯產出位於 client\\dist\\airasr-client.exe；test.ps1 跑完會自動清除暫存測試檔。',
+        },
+        'kv-backup': {
+          title: 'Workers KV 設定備份與還原',
+          desc: '透過 package.json 內建腳本直接操作遠端 SETTINGS_KV 的 settings 資料。',
+          code: '# 匯出雲端設定至 settings-backup.json\nnpm run kv:export\n\n# 從 settings-backup.json 匯入雲端設定\nnpm run kv:import',
+          notes:
+            '需先透過 wrangler login 登入 Cloudflare 帳號並確認對應 KV Namespace。',
+        },
+      };
+
+      const installBtns = Array.from(document.querySelectorAll('.install-tab-btn'));
+      const installTitle = document.getElementById('install-title');
+      const installDesc = document.getElementById('install-desc');
+      const installCode = document.getElementById('install-code');
+      const installNotes = document.getElementById('install-notes');
+      const copyCmdBtn = document.getElementById('copy-cmd-btn');
+      const copyCmdLabel = document.getElementById('copy-cmd-label');
+      let currentInstallKey = 'win-one';
+
+      installBtns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          currentInstallKey = btn.dataset.installTab || 'win-one';
+          const cfg = installConfigs[currentInstallKey];
+          if (!cfg) return;
+          installBtns.forEach((b) => {
+            const active = b.dataset.installTab === currentInstallKey;
+            b.classList.toggle('tab-active', active);
+            b.classList.toggle('tab-inactive', !active);
+          });
+          if (installTitle) installTitle.textContent = cfg.title;
+          if (installDesc) installDesc.textContent = cfg.desc;
+          if (installCode) installCode.textContent = cfg.code;
+          if (installNotes) installNotes.textContent = cfg.notes;
+        });
+      });
+
+      function copyText(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+        }
+        return Promise.resolve(fallbackCopy(text));
+      }
+
+      function fallbackCopy(text) {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          document.execCommand('copy');
+        } catch (_e) {
+          // ignore
+        }
+        document.body.removeChild(ta);
+      }
+
+      if (copyCmdBtn) {
+        copyCmdBtn.addEventListener('click', () => {
+          const text = installCode ? installCode.textContent || '' : '';
+          copyText(text).then(() => {
+            if (copyCmdLabel) copyCmdLabel.textContent = '已複製';
+            showToast('已複製指令到剪貼簿');
+            setTimeout(() => {
+              if (copyCmdLabel) copyCmdLabel.textContent = '複製指令';
+            }, 1600);
+          });
+        });
+      }
+    })();
+  </script>
+</body>
+</html>
