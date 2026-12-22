@@ -44,7 +44,7 @@ namespace AirAsrClient
 
         private static byte[] BuildToneWav(int freqHz, int durationMs)
         {
-            int sampleRate = 16000;
+            int sampleRate = AudioCapture.SampleRate;
             int samples = sampleRate * durationMs / 1000;
             byte[] pcm = new byte[samples * 2];
             int fadeSamples = sampleRate * 10 / 1000;

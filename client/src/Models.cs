@@ -38,7 +38,6 @@ namespace AirAsrClient
         public string key { get; set; }
         public string model { get; set; }
         public string lang { get; set; }
-        public string variant { get; set; }
 
         public SingleSourceConfig()
         {
@@ -46,6 +45,15 @@ namespace AirAsrClient
             key = "";
             model = "";
             lang = "auto";
+        }
+    }
+
+    public class GoogleSingleSourceConfig : SingleSourceConfig
+    {
+        public string variant { get; set; }
+
+        public GoogleSingleSourceConfig()
+        {
             variant = "verbatim";
         }
     }
@@ -69,13 +77,13 @@ namespace AirAsrClient
     public class SingleSourcesGroup
     {
         public SingleSourceConfig groq { get; set; }
-        public SingleSourceConfig google { get; set; }
+        public GoogleSingleSourceConfig google { get; set; }
         public SingleSourceConfig mistral { get; set; }
 
         public SingleSourcesGroup()
         {
             groq = new SingleSourceConfig();
-            google = new SingleSourceConfig();
+            google = new GoogleSingleSourceConfig();
             mistral = new SingleSourceConfig();
         }
     }
@@ -130,14 +138,12 @@ namespace AirAsrClient
 
     public class CloudSettings
     {
-        public long updatedAt { get; set; }
         public SourcesContainer sources { get; set; }
         public PolishConfig polish { get; set; }
         public VocabConfig vocab { get; set; }
 
         public CloudSettings()
         {
-            updatedAt = 0;
             sources = new SourcesContainer();
             polish = new PolishConfig();
             vocab = new VocabConfig();

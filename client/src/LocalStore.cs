@@ -7,7 +7,7 @@ namespace AirAsrClient
 {
     public static class LocalStore
     {
-        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+        private static readonly JavaScriptSerializer Json = Net.CreateSerializer();
 
         public static string DataDir
         {
@@ -42,12 +42,28 @@ namespace AirAsrClient
                 }
                 string raw = File.ReadAllText(ConfigPath, Encoding.UTF8);
                 LocalConfig cfg = Json.Deserialize<LocalConfig>(raw);
-                return cfg != null ? cfg : new LocalConfig();
+                if (cfg == null) return new LocalConfig();
+                string oldHotkey = cfg.hotkey;
+                if (ResetInvalidHotkey(cfg))
+                {
+                    LogEntry entry = new LogEntry();
+                    entry.summary = string.Format("快捷鍵「{0}」不符合目前規則，已改回「{1}」", oldHotkey, cfg.hotkey);
+                    LogStore.Append(entry);
+                }
+                return cfg;
             }
             catch
             {
                 return new LocalConfig();
             }
+        }
+
+        // 舊版存下、不符合目前規則的快捷鍵改回預設值；有改動時回傳 true
+        internal static bool ResetInvalidHotkey(LocalConfig cfg)
+        {
+            if (HotkeyManager.Validate(HotkeyManager.ParseHotkey(cfg.hotkey)) == null) return false;
+            cfg.hotkey = new LocalConfig().hotkey;
+            return true;
         }
 
         public static void SaveConfig(LocalConfig config)

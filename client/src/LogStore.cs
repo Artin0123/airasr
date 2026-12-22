@@ -9,7 +9,7 @@ namespace AirAsrClient
     public static class LogStore
     {
         private static readonly object SyncLock = new object();
-        private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+        private static readonly JavaScriptSerializer Json = Net.CreateSerializer();
         private const long SevenDaysMs = 7L * 86400L * 1000L;
 
         private static string LogPath

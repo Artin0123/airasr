@@ -6,6 +6,21 @@ namespace AirAsrClient
 {
     internal static class ClientTests
     {
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+        // 不讀實體鍵盤、時間固定，結果不受執行測試時按著的鍵影響
+        private static HotkeyManager NewHotkey(string combo)
+        {
+            HotkeyManager hk = new HotkeyManager(IntPtr.Zero, combo);
+            hk.IsKeyDown = delegate(int vk) { return true; };
+            hk.Now = delegate { return 0; };
+            return hk;
+        }
+
         private static int _passed;
         private static int _failed;
 
@@ -81,6 +96,46 @@ namespace AirAsrClient
                 Assert(Providers.GetSingleSource(s, "unknown") == null, "unknown should be null");
             });
 
+            Run("Providers.ExtractUpstreamError matches cloud extractUpstreamError", delegate
+            {
+                AssertEqual("", Providers.ExtractUpstreamError("   "), "blank");
+                AssertEqual("bad key", Providers.ExtractUpstreamError("{\"error\":\" bad key \"}"), "error string");
+                AssertEqual("quota", Providers.ExtractUpstreamError("{\"error\":{\"message\":\"quota\"}}"), "error.message");
+                AssertEqual("top", Providers.ExtractUpstreamError("{\"message\":\"top\"}"), "message");
+                AssertEqual("d", Providers.ExtractUpstreamError("{\"detail\":\"d\"}"), "detail string");
+                AssertEqual("field required", Providers.ExtractUpstreamError("{\"detail\":[{\"msg\":\"field required\"}]}"), "detail[0].msg");
+                AssertEqual("arr", Providers.ExtractUpstreamError("[{\"error\":{\"message\":\"arr\"}}]"), "array first");
+                AssertEqual("{\"foo\":1}", Providers.ExtractUpstreamError("{\"foo\":1}"), "unknown shape falls back to raw");
+                AssertEqual("Bad Gateway", Providers.ExtractUpstreamError(" Bad Gateway "), "plain text");
+                AssertEqual(2000, Providers.ExtractUpstreamError(new string('x', 2500)).Length, "fallback capped at 2000");
+            });
+
+            Run("Providers.HasExplicitLang uses exact match like cloud", delegate
+            {
+                Assert(!Providers.HasExplicitLang(null), "null");
+                Assert(!Providers.HasExplicitLang(""), "empty");
+                Assert(!Providers.HasExplicitLang("auto"), "auto");
+                Assert(Providers.HasExplicitLang("zh"), "zh");
+                Assert(Providers.HasExplicitLang("cmn-Hant-TW"), "cmn-Hant-TW");
+            });
+
+            Run("CloudSettings serializes variant only on google and drops updatedAt", delegate
+            {
+                System.Web.Script.Serialization.JavaScriptSerializer json =
+                    new System.Web.Script.Serialization.JavaScriptSerializer();
+                string old = "{\"updatedAt\":123,\"sources\":{\"single\":{" +
+                    "\"groq\":{\"endpoint\":\"e\",\"key\":\"k\",\"model\":\"m\",\"lang\":\"zh\",\"variant\":\"verbatim\"}," +
+                    "\"google\":{\"endpoint\":\"e\",\"key\":\"k\",\"model\":\"m\",\"lang\":\"auto\",\"variant\":\"smart\"}}}}";
+                CloudSettings s = json.Deserialize<CloudSettings>(old);
+                AssertEqual("zh", s.sources.single.groq.lang, "groq lang");
+                AssertEqual("smart", s.sources.single.google.variant, "google variant");
+
+                string round = json.Serialize(s);
+                Assert(!round.Contains("updatedAt"), "updatedAt removed");
+                int variantCount = round.Split(new string[] { "\"variant\"" }, StringSplitOptions.None).Length - 1;
+                AssertEqual(1, variantCount, "variant appears once (google only)");
+            });
+
             Run("CloudClient.EnsureSettingsDefaults fills all null nested objects", delegate
             {
                 CloudSettings s = new CloudSettings();
@@ -95,7 +150,7 @@ namespace AirAsrClient
                 Assert(s.polish != null && s.vocab != null && s.vocab.text != null, "polish & vocab");
             });
 
-            Run("HotkeyManager parses combos, distinguishes right modifiers, and forbids Esc/Win", delegate
+            Run("HotkeyManager parses combos and distinguishes right modifiers", delegate
             {
                 List<string> combo = HotkeyManager.ParseHotkey(" Right Ctrl + Shift + Right Ctrl ");
                 AssertEqual(2, combo.Count, "combo count");
@@ -109,11 +164,235 @@ namespace AirAsrClient
 
                 AssertEqual("Win", HotkeyManager.NormalizeKeyName(0x5B, false), "LWin normalizes to Win");
                 AssertEqual("Win", HotkeyManager.NormalizeKeyName(0x5C, false), "RWin normalizes to Win");
-                Assert(HotkeyManager.IsForbiddenKey("Esc"), "Esc forbidden");
-                Assert(HotkeyManager.IsForbiddenKey("Win"), "Win forbidden");
-                Assert(HotkeyManager.IsForbiddenKey("LWin"), "LWin forbidden");
-                Assert(HotkeyManager.IsForbiddenKey("RWin"), "RWin forbidden");
-                Assert(!HotkeyManager.IsForbiddenKey("Right Ctrl"), "Right Ctrl allowed");
+            });
+
+            Run("HotkeyManager triggers a solo modifier on release only when pressed alone", delegate
+            {
+                HotkeyManager hk = NewHotkey("Right Ctrl");
+                int fired = 0;
+                hk.OnHotkeyTriggered += delegate { fired++; };
+
+                hk.HandleKey("Right Ctrl", 0xA3, false);
+                AssertEqual(0, fired, "not on press");
+                hk.HandleKey("Right Ctrl", 0xA3, true);
+                AssertEqual(1, fired, "on release");
+
+                hk.HandleKey("Right Ctrl", 0xA3, false);
+                hk.HandleKey("C", 0x43, false);
+                hk.HandleKey("C", 0x43, true);
+                hk.HandleKey("Right Ctrl", 0xA3, true);
+                AssertEqual(1, fired, "Right Ctrl + C must not trigger");
+
+                hk.HandleKey("Left Shift", 0xA0, false);
+                hk.HandleKey("Right Ctrl", 0xA3, false);
+                hk.HandleKey("Right Ctrl", 0xA3, true);
+                hk.HandleKey("Left Shift", 0xA0, true);
+                AssertEqual(1, fired, "pressed while another key held must not trigger");
+
+                hk.HandleKey("Left Ctrl", 0xA2, false);
+                hk.HandleKey("Left Ctrl", 0xA2, true);
+                AssertEqual(1, fired, "Left Ctrl must not trigger a Right Ctrl hotkey");
+            });
+
+            Run("HotkeyManager triggers a combo once on press, only with the configured side", delegate
+            {
+                HotkeyManager hk = NewHotkey("Left Ctrl + F9");
+                int fired = 0;
+                hk.OnHotkeyTriggered += delegate { fired++; };
+                hk.HandleKey("Left Ctrl", 0xA2, false);
+                hk.HandleKey("F9", 0x78, false);
+                hk.HandleKey("F9", 0x78, false); // 自動重複
+                AssertEqual(1, fired, "fires once");
+                hk.HandleKey("F9", 0x78, true);
+                hk.HandleKey("Left Ctrl", 0xA2, true);
+                AssertEqual(1, fired, "release does not fire again");
+
+                hk.HandleKey("Right Ctrl", 0xA3, false);
+                hk.HandleKey("F9", 0x78, false);
+                hk.HandleKey("F9", 0x78, true);
+                hk.HandleKey("Right Ctrl", 0xA3, true);
+                AssertEqual(1, fired, "Right Ctrl + F9 must not trigger Left Ctrl + F9");
+            });
+
+            Run("HotkeyManager drops keys whose release was missed", delegate
+            {
+                HotkeyManager hk = NewHotkey("Right Ctrl");
+                HashSet<int> down = new HashSet<int>();
+                int now = 0;
+                hk.IsKeyDown = delegate(int vk) { return down.Contains(vk); };
+                hk.Now = delegate { return now; };
+                int fired = 0;
+                hk.OnHotkeyTriggered += delegate { fired++; };
+
+                // 模擬 Ctrl+Alt+Del：按下有收到，放開沒收到
+                down.Add(0xA2); hk.HandleKey("Left Ctrl", 0xA2, false);
+                down.Add(0xA4); hk.HandleKey("Left Alt", 0xA4, false);
+                down.Clear();
+
+                now = 5000;
+                down.Add(0xA3); hk.HandleKey("Right Ctrl", 0xA3, false);
+                down.Clear(); hk.HandleKey("Right Ctrl", 0xA3, true);
+                AssertEqual(1, fired, "stale Left Ctrl/Alt must not block the hotkey");
+            });
+
+            Run("HotkeyManager keeps a just-released key when events lag behind", delegate
+            {
+                HotkeyManager hk = NewHotkey("Left Ctrl + F9");
+                HashSet<int> down = new HashSet<int>();
+                int now = 0;
+                hk.IsKeyDown = delegate(int vk) { return down.Contains(vk); };
+                hk.Now = delegate { return now; };
+                int fired = 0;
+                hk.OnHotkeyTriggered += delegate { fired++; };
+
+                // 快速按完：處理到 F9 按下時，Ctrl 實際上已放開，但事件還沒處理到
+                hk.HandleKey("Left Ctrl", 0xA2, false);
+                now = 50;
+                down.Add(0x78); hk.HandleKey("F9", 0x78, false);
+                AssertEqual(1, fired, "recently pressed Ctrl must not be pruned");
+            });
+
+            Run("HotkeyManager keeps keys when the state query is unreliable", delegate
+            {
+                HotkeyManager hk = NewHotkey("Left Ctrl + F9");
+                int now = 0;
+                hk.IsKeyDown = delegate(int vk) { return false; }; // 例如管理員視窗在前景，查詢一律失敗
+                hk.Now = delegate { return now; };
+                int fired = 0;
+                hk.OnHotkeyTriggered += delegate { fired++; };
+                hk.HandleKey("Left Ctrl", 0xA2, false);
+                now = 5000;
+                hk.HandleKey("F9", 0x78, false);
+                AssertEqual(1, fired, "held Ctrl must not be pruned");
+            });
+
+            Run("HotkeyManager does not trigger while paused", delegate
+            {
+                HotkeyManager hk = NewHotkey("Right Ctrl");
+                int fired = 0;
+                int escaped = 0;
+                hk.OnHotkeyTriggered += delegate { fired++; };
+                hk.OnEscapePressed += delegate { escaped++; };
+                hk.Paused = true;
+                hk.HandleKey("Right Ctrl", 0xA3, false);
+                hk.HandleKey("Esc", 0x1B, false);
+                hk.HandleKey("Esc", 0x1B, true);
+                hk.Paused = false; // 錄製在放開前結束
+                hk.HandleKey("Right Ctrl", 0xA3, true);
+                AssertEqual(0, fired, "press during pause must not fire on later release");
+                AssertEqual(0, escaped, "Esc during pause must not cancel");
+            });
+
+            Run("HotkeyManager reports Esc and disarms a held solo modifier", delegate
+            {
+                HotkeyManager hk = NewHotkey("Right Ctrl");
+                int fired = 0;
+                int escaped = 0;
+                hk.OnHotkeyTriggered += delegate { fired++; };
+                hk.OnEscapePressed += delegate { escaped++; };
+                hk.HandleKey("Esc", 0x1B, false);
+                hk.HandleKey("Esc", 0x1B, true);
+                AssertEqual(1, escaped, "Esc reported");
+
+                hk.HandleKey("Right Ctrl", 0xA3, false);
+                hk.HandleKey("Esc", 0x1B, false);
+                hk.HandleKey("Esc", 0x1B, true);
+                hk.HandleKey("Right Ctrl", 0xA3, true);
+                AssertEqual(0, fired, "Esc while holding Right Ctrl must not trigger it");
+            });
+
+            Run("HotkeyManager.SetHotkey clears a pending solo press", delegate
+            {
+                HotkeyManager hk = NewHotkey("Right Ctrl");
+                int fired = 0;
+                hk.OnHotkeyTriggered += delegate { fired++; };
+                hk.HandleKey("Right Ctrl", 0xA3, false);
+                hk.SetHotkey("Right Ctrl");
+                hk.HandleKey("Right Ctrl", 0xA3, true);
+                AssertEqual(0, fired, "release after SetHotkey must not fire");
+            });
+            Run("HotkeyManager.IsTakenByOtherApp detects a combo registered elsewhere", delegate
+            {
+                List<string> combo = HotkeyManager.ParseHotkey("Left Ctrl + Left Shift + F9");
+                Assert(!HotkeyManager.IsTakenByOtherApp(combo), "free before registration");
+                Assert(RegisterHotKey(IntPtr.Zero, 1, 0x0002 | 0x0004, 0x78), "test registers Ctrl+Shift+F9");
+                try
+                {
+                    Assert(HotkeyManager.IsTakenByOtherApp(combo), "taken while registered");
+                    Assert(HotkeyManager.IsTakenByOtherApp(HotkeyManager.ParseHotkey("Right Ctrl + Right Shift + F9")),
+                        "either side counts as the same registration");
+                }
+                finally
+                {
+                    UnregisterHotKey(IntPtr.Zero, 1);
+                }
+                Assert(!HotkeyManager.IsTakenByOtherApp(combo), "free after unregister");
+                Assert(!HotkeyManager.IsTakenByOtherApp(HotkeyManager.ParseHotkey("Right Ctrl")), "solo modifier is not queried");
+            });
+
+            Run("HotkeyManager.FormatHotkey puts modifiers first in Ctrl, Alt, Shift order", delegate
+            {
+                AssertEqual("Right Ctrl + Left Shift + D",
+                    HotkeyManager.FormatHotkey(new string[] { "D", "Left Shift", "Right Ctrl" }), "order");
+                AssertEqual("Left Ctrl + Left Alt + F9",
+                    HotkeyManager.FormatHotkey(new string[] { "F9", "Left Alt", "Left Ctrl" }), "alt after ctrl");
+            });
+
+            Run("HotkeyManager.Validate accepts standard combos and rejects the rest", delegate
+            {
+                string[] ok = { "Right Ctrl", "Left Ctrl", "Left Ctrl + D", "Right Ctrl + Left Shift + D", "Left Ctrl + Left Shift + D9",
+                                "Left Ctrl + F9", "Left Alt + F9", "Left Shift + F9" };
+                foreach (string s in ok)
+                {
+                    string err = HotkeyManager.Validate(HotkeyManager.ParseHotkey(s));
+                    Assert(err == null, s + " should be allowed, got: " + err);
+                }
+
+                string[] bad = {
+                    "Q + W",                        // 兩個一般鍵
+                    "A", "Space", "Return",         // 單獨一般鍵
+                    "F1", "F9", "F12", "F24",       // 單獨功能鍵也不行（按鍵會送到前景程式）
+                    "Left Shift", "Right Alt",      // Shift 切輸入法、Alt 開選單
+                    "Left Ctrl + Left Shift",       // 只有修飾鍵且不只一個
+                    "Left Ctrl + Right Ctrl",       // 左右同鍵
+                    "Win", "Win + H",               // Win 保留給系統
+                    "Left Ctrl + Left Alt + D",     // AltGr
+                    "Left Alt + D", "Left Shift + D", // Alt/Shift 只能配功能鍵
+                    "Left Ctrl + Space",            // Ctrl 只能配字母、數字、功能鍵
+                    "Left Ctrl + C", "Left Ctrl + D0", "Left Alt + F4", "Left Ctrl + Left Shift + T", // 保留組合
+                    "Left Ctrl + Left Shift + Left Alt + D", // 超過 3 鍵
+                    "Left Ctrl + D1", "Left Ctrl + D9", "Left Shift + F10", "Left Ctrl + Left Shift + V", // 分頁切換、右鍵選單、純文字貼上
+                    "Ctrl + D", "Left Ctrl + 68", "left ctrl + D", // 鍵名必須和實際按鍵產生的一致
+                };
+                foreach (string s in bad)
+                {
+                    Assert(HotkeyManager.Validate(HotkeyManager.ParseHotkey(s)) != null, s + " should be rejected");
+                }
+            });
+
+            Run("LocalStore.ResetInvalidHotkey resets only hotkeys that break the rules", delegate
+            {
+                LocalConfig cfg = new LocalConfig();
+                cfg.hotkey = "Left Ctrl + Left Shift + D";
+                Assert(!LocalStore.ResetInvalidHotkey(cfg), "valid hotkey kept");
+                AssertEqual("Left Ctrl + Left Shift + D", cfg.hotkey, "unchanged");
+
+                cfg.hotkey = "F9";
+                Assert(LocalStore.ResetInvalidHotkey(cfg), "invalid hotkey reset");
+                AssertEqual(new LocalConfig().hotkey, cfg.hotkey, "default restored");
+            });
+
+            Run("Providers.CreateHttpError gives a short message and a masked status detail", delegate
+            {
+                string key = "sk-secret-123";
+                Providers.UpstreamException ex = Providers.CreateHttpError(
+                    System.Net.HttpStatusCode.BadRequest, "{\"error\":{\"message\":\"bad key " + key + "\"}}", key);
+                AssertEqual("請求參數或音訊格式錯誤", ex.Message, "short message");
+                AssertEqual("400\nbad key ***", ex.Detail, "detail is status + masked upstream message");
+
+                ex = Providers.CreateHttpError((System.Net.HttpStatusCode)503, "", key);
+                AssertEqual("上游服務錯誤 (503)", ex.Message, "server message");
+                AssertEqual("503", ex.Detail, "empty body keeps status only");
             });
 
             Run("AudioCapture.WrapPcmAsWav writes valid 44-byte 16kHz mono PCM16 WAV header", delegate

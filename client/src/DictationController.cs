@@ -100,6 +100,14 @@ namespace AirAsrClient
             }
         }
 
+        public void SetHotkeyPaused(bool paused)
+        {
+            if (_hotkey != null)
+            {
+                _hotkey.Paused = paused;
+            }
+        }
+
         public void UpdateCloudCache(CloudCache cache)
         {
             _cache = cache;
@@ -253,8 +261,9 @@ namespace AirAsrClient
             Thread t = new Thread(delegate()
             {
                 string err;
+                string errDetail;
                 double elapsed;
-                string text = Providers.TranscribeSingle(settings, active, wav, useVocab, out elapsed, out err);
+                string text = Providers.TranscribeSingle(settings, active, wav, useVocab, out elapsed, out err, out errDetail);
 
                 if (!string.IsNullOrEmpty(text) && usePolish)
                 {
@@ -267,7 +276,7 @@ namespace AirAsrClient
                     _state = State.Idle;
                     if (!string.IsNullOrEmpty(err))
                     {
-                        ShowCapsuleError(err, err);
+                        ShowCapsuleError(err, string.IsNullOrEmpty(errDetail) ? err : errDetail);
                         return;
                     }
 

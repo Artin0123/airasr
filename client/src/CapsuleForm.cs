@@ -73,6 +73,23 @@ namespace AirAsrClient
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
 
+        // 尺寸為邏輯像素，繪製時乘上 DPI 比例
+        private const int SingleW = 142;
+        private const int SingleH = 40;
+        private const int RealtimeW = 480;
+        private const int RealtimeH = 70;
+        private const int ErrorW = 260;
+        private const int ErrorH = SingleH;
+        private const float Radius = 10f;
+        private const int BottomMargin = 36;
+        private const int ErrorShowMs = 5000;
+
+        private static readonly Color Bg = Color.FromArgb(242, Theme.Surface);
+        private static readonly Color Edge = Color.FromArgb(220, 56, 66, 86);
+        private static readonly Color ErrorBg = Color.FromArgb(242, 34, 22, 26);
+        private static readonly Color ErrorEdge = Color.FromArgb(220, Theme.Danger);
+        private static readonly Color ErrorText = Color.FromArgb(255, 175, 172);
+
         private readonly Timer _errorTimer;
         private bool _isRealtime;
         private int _elapsedSeconds;
@@ -93,7 +110,7 @@ namespace AirAsrClient
             TopMost = true;
 
             _errorTimer = new Timer();
-            _errorTimer.Interval = 5000;
+            _errorTimer.Interval = ErrorShowMs;
             _errorTimer.Tick += delegate
             {
                 _errorTimer.Stop();
@@ -131,7 +148,7 @@ namespace AirAsrClient
             {
                 Rectangle wa = Screen.PrimaryScreen.WorkingArea;
                 x = wa.Left + (wa.Width - w) / 2;
-                y = wa.Bottom - h - (int)Math.Round(36 * scale);
+                y = wa.Bottom - h - (int)Math.Round(BottomMargin * scale);
             }
 
             Location = new Point(x, y);
@@ -141,7 +158,7 @@ namespace AirAsrClient
         public void PositionAt(int x, int y, bool realtime)
         {
             _isRealtime = realtime;
-            PositionAt(x, y, realtime ? 480 : 142, realtime ? 70 : 40);
+            PositionAt(x, y, realtime ? RealtimeW : SingleW, realtime ? RealtimeH : SingleH);
         }
 
         public void ShowListening(bool realtime, int savedX, int savedY)
@@ -180,7 +197,7 @@ namespace AirAsrClient
             _errorTimer.Stop();
             _errorText = message ?? "發生錯誤";
             _isRealtime = false;
-            PositionAt(savedX, savedY, 260, 40);
+            PositionAt(savedX, savedY, ErrorW, ErrorH);
             if (!Visible) Show();
             RenderFrame();
             _errorTimer.Start();
@@ -247,8 +264,8 @@ namespace AirAsrClient
             float scale = GetScale();
             bool hasError = !string.IsNullOrEmpty(_errorText);
             bool realtimeLayout = _isRealtime && !hasError;
-            int logicalW = hasError ? 260 : (realtimeLayout ? 480 : 142);
-            int logicalH = realtimeLayout ? 70 : 40;
+            int logicalW = hasError ? ErrorW : (realtimeLayout ? RealtimeW : SingleW);
+            int logicalH = hasError ? ErrorH : (realtimeLayout ? RealtimeH : SingleH);
             int w = Math.Max(1, (int)Math.Round(logicalW * scale));
             int h = Math.Max(1, (int)Math.Round(logicalH * scale));
             Size = new Size(w, h);
@@ -279,12 +296,12 @@ namespace AirAsrClient
 
         private void DrawErrorCapsule(Graphics g, int w, int h, float scale)
         {
-            float r = 10f * scale;
+            float r = Radius * scale;
             using (GraphicsPath path = CreateRoundedRect(0, 0, w - 1, h - 1, r))
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(242, 34, 22, 26)))
-            using (Pen border = new Pen(Color.FromArgb(220, 239, 83, 80), 1.2f * scale))
+            using (SolidBrush bg = new SolidBrush(ErrorBg))
+            using (Pen border = new Pen(ErrorEdge, 1.2f * scale))
             using (Font font = new Font("Microsoft YaHei", 9.5f, FontStyle.Regular, GraphicsUnit.Point))
-            using (SolidBrush textBrush = new SolidBrush(Color.FromArgb(255, 255, 175, 172)))
+            using (SolidBrush textBrush = new SolidBrush(ErrorText))
             {
                 g.FillPath(bg, path);
                 g.DrawPath(border, path);
@@ -298,10 +315,10 @@ namespace AirAsrClient
 
         private void DrawSinglePill(Graphics g, float x, float y, float w, float h, float scale)
         {
-            float r = 10f * scale;
+            float r = Radius * scale;
             using (GraphicsPath path = CreateRoundedRect(x, y, w - 1, h - 1, r))
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(242, 22, 25, 34)))
-            using (Pen border = new Pen(Color.FromArgb(220, 56, 66, 86), 1.2f * scale))
+            using (SolidBrush bg = new SolidBrush(Bg))
+            using (Pen border = new Pen(Edge, 1.2f * scale))
             {
                 g.FillPath(bg, path);
                 g.DrawPath(border, path);
@@ -312,35 +329,32 @@ namespace AirAsrClient
 
         private void DrawRealtimeCapsule(Graphics g, int w, int h, float scale)
         {
-            float topW = 142f * scale;
-            float topH = 40f * scale;
+            float topW = SingleW * scale;
+            float topH = SingleH * scale;
             float topX = (w - topW) / 2f;
-            float boxY = 38f * scale;
+            float boxY = (SingleH - 2) * scale;
             float boxH = h - boxY - 1f;
-            float r = 10f * scale;
+            float r = Radius * scale;
 
             using (GraphicsPath boxPath = CreateRoundedRect(0, boxY, w - 1, boxH, r))
             using (GraphicsPath topPath = CreateRoundedRect(topX, 0, topW, topH, r))
-            using (SolidBrush bg = new SolidBrush(Color.FromArgb(242, 22, 25, 34)))
-            using (Pen border = new Pen(Color.FromArgb(220, 56, 66, 86), 1.2f * scale))
+            using (SolidBrush bg = new SolidBrush(Bg))
+            using (Pen border = new Pen(Edge, 1.2f * scale))
             {
                 g.FillPath(bg, boxPath);
                 g.DrawPath(border, boxPath);
                 g.FillPath(bg, topPath);
                 g.DrawPath(border, topPath);
 
-                // 連接處遮蓋內邊線並繪製半徑 10 凹弧視覺銜接
-                using (SolidBrush seamCover = new SolidBrush(Color.FromArgb(242, 22, 25, 34)))
-                {
-                    g.FillRectangle(seamCover, topX + 2 * scale, boxY - 2 * scale, topW - 4 * scale, 5 * scale);
-                }
+                // 連接處遮蓋內邊線
+                g.FillRectangle(bg, topX + 2 * scale, boxY - 2 * scale, topW - 4 * scale, 5 * scale);
             }
 
             DrawTimerAndBars(g, topX, 0, topW, topH, scale);
 
             RectangleF textRect = new RectangleF(10f * scale, boxY + 2f * scale, w - 20f * scale, boxH - 4f * scale);
             using (Font font = new Font("Microsoft YaHei", 10f, FontStyle.Regular, GraphicsUnit.Point))
-            using (SolidBrush textBrush = new SolidBrush(Color.FromArgb(245, 230, 234, 242)))
+            using (SolidBrush textBrush = new SolidBrush(Color.FromArgb(245, Theme.Text)))
             {
                 SizeF measured = g.MeasureString(_previewText, font);
                 StringFormat sf = new StringFormat(StringFormatFlags.NoWrap);
@@ -356,7 +370,7 @@ namespace AirAsrClient
         {
             string clock = string.Format("{0}:{1:D2}", _elapsedSeconds / 60, _elapsedSeconds % 60);
             using (Font font = new Font("Consolas", 10.5f, FontStyle.Bold, GraphicsUnit.Point))
-            using (SolidBrush textBrush = new SolidBrush(Color.FromArgb(255, 230, 234, 242)))
+            using (SolidBrush textBrush = new SolidBrush(Theme.Text))
             {
                 StringFormat sf = new StringFormat();
                 sf.Alignment = StringAlignment.Near;
@@ -370,7 +384,7 @@ namespace AirAsrClient
             float maxBarH = 20f * scale;
             float cy = y + h / 2f;
 
-            using (SolidBrush barBrush = new SolidBrush(Color.FromArgb(255, 79, 140, 255)))
+            using (SolidBrush barBrush = new SolidBrush(Theme.Accent))
             {
                 for (int i = 0; i < _bars.Length; i++)
                 {

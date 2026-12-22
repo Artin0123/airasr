@@ -12,21 +12,13 @@ namespace AirAsrClient
 {
     public static class Providers
     {
-        private static readonly HttpClient TranscribeHttp = CreateHttpClient(60);
-        private static readonly HttpClient PolishHttp = CreateHttpClient(20);
+        private static readonly HttpClient Http = CreateHttpClient();
 
-        private static HttpClient CreateHttpClient(int timeoutSeconds)
+        private static HttpClient CreateHttpClient()
         {
             HttpClient client = new HttpClient();
-            client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
+            client.Timeout = TimeSpan.FromSeconds(Net.TimeoutSeconds);
             return client;
-        }
-
-        private static JavaScriptSerializer CreateSerializer()
-        {
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
-            serializer.MaxJsonLength = 64 * 1024 * 1024;
-            return serializer;
         }
 
         public static List<string> ParseVocab(string text)
@@ -44,6 +36,22 @@ namespace AirAsrClient
                 result.Add(term);
             }
             return result;
+        }
+
+        internal sealed class UpstreamException : Exception
+        {
+            public readonly string Detail;
+
+            public UpstreamException(string message, string detail) : base(message)
+            {
+                Detail = detail;
+            }
+        }
+
+        // 與雲端判斷一致：空值或 "auto" 時不送語言參數
+        public static bool HasExplicitLang(string lang)
+        {
+            return !string.IsNullOrEmpty(lang) && lang != "auto";
         }
 
         public static SingleSourceConfig GetSingleSource(CloudSettings settings, string name)
@@ -64,10 +72,12 @@ namespace AirAsrClient
             byte[] wavBytes,
             bool useVocab,
             out double elapsedSeconds,
-            out string error)
+            out string error,
+            out string errorDetail)
         {
             elapsedSeconds = 0;
             error = null;
+            errorDetail = null;
 
             if (settings == null)
             {
@@ -96,15 +106,15 @@ namespace AirAsrClient
                 string text;
                 if (active == "groq")
                 {
-                    text = TranscribeMultipart(cfg, wavBytes, vocabTerms, false, out error);
+                    text = TranscribeMultipart(cfg, wavBytes, vocabTerms, false);
                 }
                 else if (active == "mistral")
                 {
-                    text = TranscribeMultipart(cfg, wavBytes, vocabTerms, true, out error);
+                    text = TranscribeMultipart(cfg, wavBytes, vocabTerms, true);
                 }
                 else if (active == "google")
                 {
-                    text = TranscribeGoogle(cfg, wavBytes, vocabTerms, out error);
+                    text = TranscribeGoogle(settings.sources.single.google, wavBytes, vocabTerms);
                 }
                 else
                 {
@@ -112,6 +122,12 @@ namespace AirAsrClient
                     text = "";
                 }
                 return text ?? "";
+            }
+            catch (UpstreamException ex)
+            {
+                error = ex.Message;
+                errorDetail = ex.Detail;
+                return "";
             }
             catch (TaskCanceledException)
             {
@@ -144,10 +160,8 @@ namespace AirAsrClient
             SingleSourceConfig cfg,
             byte[] wavBytes,
             List<string> vocabTerms,
-            bool isMistral,
-            out string error)
+            bool isMistral)
         {
-            error = null;
             using (MultipartFormDataContent form = new MultipartFormDataContent())
             {
                 ByteArrayContent fileContent = new ByteArrayContent(wavBytes);
@@ -155,10 +169,9 @@ namespace AirAsrClient
                 form.Add(fileContent, "file", "audio.wav");
                 form.Add(new StringContent(cfg.model.Trim(), Encoding.UTF8), "model");
 
-                if (!string.IsNullOrWhiteSpace(cfg.lang) &&
-                    !string.Equals(cfg.lang.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+                if (HasExplicitLang(cfg.lang))
                 {
-                    form.Add(new StringContent(cfg.lang.Trim(), Encoding.UTF8), "language");
+                    form.Add(new StringContent(cfg.lang, Encoding.UTF8), "language");
                 }
                 if (isMistral)
                 {
@@ -181,7 +194,7 @@ namespace AirAsrClient
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.key.Trim());
                     req.Content = form;
 
-                    using (HttpResponseMessage res = TranscribeHttp.SendAsync(req).GetAwaiter().GetResult())
+                    using (HttpResponseMessage res = Http.SendAsync(req).GetAwaiter().GetResult())
                     {
                         string body = res.Content != null
                             ? res.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -189,8 +202,7 @@ namespace AirAsrClient
 
                         if (!res.IsSuccessStatusCode)
                         {
-                            error = MapHttpError(res.StatusCode, body, cfg.key);
-                            return "";
+                            throw CreateHttpError(res.StatusCode, body, cfg.key);
                         }
 
                         return ExtractTopLevelText(body);
@@ -200,22 +212,19 @@ namespace AirAsrClient
         }
 
         private static string TranscribeGoogle(
-            SingleSourceConfig cfg,
+            GoogleSingleSourceConfig cfg,
             byte[] wavBytes,
-            List<string> vocabTerms,
-            out string error)
+            List<string> vocabTerms)
         {
-            error = null;
             string base64Audio = Convert.ToBase64String(wavBytes);
 
             Dictionary<string, object> transcriptionConfig = new Dictionary<string, object>();
-            if (!string.IsNullOrWhiteSpace(cfg.lang) &&
-                !string.Equals(cfg.lang.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+            if (HasExplicitLang(cfg.lang))
             {
-                transcriptionConfig["language_codes"] = new string[] { cfg.lang.Trim() };
+                transcriptionConfig["language_codes"] = new string[] { cfg.lang };
             }
 
-            if (string.Equals((cfg.variant ?? "").Trim(), "smart", StringComparison.OrdinalIgnoreCase))
+            if (cfg.variant == "smart")
             {
                 transcriptionConfig["mode"] = "smart";
             }
@@ -241,7 +250,7 @@ namespace AirAsrClient
                 payload["generation_config"] = genConfig;
             }
 
-            JavaScriptSerializer serializer = CreateSerializer();
+            JavaScriptSerializer serializer = Net.CreateSerializer();
             string jsonBody = serializer.Serialize(payload);
 
             using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, cfg.endpoint.Trim()))
@@ -249,7 +258,7 @@ namespace AirAsrClient
                 req.Headers.TryAddWithoutValidation("x-goog-api-key", cfg.key.Trim());
                 req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
 
-                using (HttpResponseMessage res = TranscribeHttp.SendAsync(req).GetAwaiter().GetResult())
+                using (HttpResponseMessage res = Http.SendAsync(req).GetAwaiter().GetResult())
                 {
                     string body = res.Content != null
                         ? res.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -257,8 +266,7 @@ namespace AirAsrClient
 
                     if (!res.IsSuccessStatusCode)
                     {
-                        error = MapHttpError(res.StatusCode, body, cfg.key);
-                        return "";
+                        throw CreateHttpError(res.StatusCode, body, cfg.key);
                     }
 
                     return ExtractGoogleInteractionsText(body);
@@ -296,7 +304,7 @@ namespace AirAsrClient
                 payload["model"] = polish.model.Trim();
                 payload["messages"] = new object[] { userMsg };
 
-                JavaScriptSerializer serializer = CreateSerializer();
+                JavaScriptSerializer serializer = Net.CreateSerializer();
                 string jsonBody = serializer.Serialize(payload);
 
                 using (HttpRequestMessage req = new HttpRequestMessage(HttpMethod.Post, url))
@@ -304,7 +312,7 @@ namespace AirAsrClient
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", polish.key.Trim());
                     req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
 
-                    using (HttpResponseMessage res = PolishHttp.SendAsync(req).GetAwaiter().GetResult())
+                    using (HttpResponseMessage res = Http.SendAsync(req).GetAwaiter().GetResult())
                     {
                         if (!res.IsSuccessStatusCode)
                         {
@@ -331,7 +339,7 @@ namespace AirAsrClient
             if (string.IsNullOrWhiteSpace(json)) return "";
             try
             {
-                JavaScriptSerializer serializer = CreateSerializer();
+                JavaScriptSerializer serializer = Net.CreateSerializer();
                 Dictionary<string, object> root = serializer.DeserializeObject(json) as Dictionary<string, object>;
                 if (root != null && root.ContainsKey("text") && root["text"] != null)
                 {
@@ -349,7 +357,7 @@ namespace AirAsrClient
             if (string.IsNullOrWhiteSpace(json)) return "";
             try
             {
-                JavaScriptSerializer serializer = CreateSerializer();
+                JavaScriptSerializer serializer = Net.CreateSerializer();
                 Dictionary<string, object> root = serializer.DeserializeObject(json) as Dictionary<string, object>;
                 if (root == null || !root.ContainsKey("steps")) return "";
 
@@ -394,7 +402,7 @@ namespace AirAsrClient
             if (string.IsNullOrWhiteSpace(json)) return "";
             try
             {
-                JavaScriptSerializer serializer = CreateSerializer();
+                JavaScriptSerializer serializer = Net.CreateSerializer();
                 Dictionary<string, object> root = serializer.DeserializeObject(json) as Dictionary<string, object>;
                 if (root == null || !root.ContainsKey("choices")) return "";
 
@@ -415,21 +423,94 @@ namespace AirAsrClient
             }
         }
 
-        private static string MapHttpError(HttpStatusCode status, string body, string secret)
+        // 膠囊顯示依狀態碼分類的短訊息；log 保留「狀態碼\n上游訊息」，格式與雲端 ensureOkOrThrow 一致
+        internal static UpstreamException CreateHttpError(HttpStatusCode status, string body, string secret)
         {
             int code = (int)status;
-            if (code == 401 || code == 403) return "金鑰無效或無權限";
-            if (code == 429) return "服務忙碌（429），請稍後再試";
+            string shortMsg;
+            if (code == 401 || code == 403) shortMsg = "金鑰無效或無權限";
+            else if (code == 429) shortMsg = "服務忙碌（429），請稍後再試";
+            else if (code == 400 || code == 413 || code == 422) shortMsg = "請求參數或音訊格式錯誤";
+            else shortMsg = string.Format("上游服務錯誤 ({0})", code);
 
-            string snippet = (body ?? "").Trim();
-            if (snippet.Length > 120) snippet = snippet.Substring(0, 120);
-            snippet = MaskSecret(snippet, secret);
+            string upstream = MaskSecret(ExtractUpstreamError(body), secret);
+            string detail = upstream.Length > 0 ? code + "\n" + upstream : code.ToString();
+            return new UpstreamException(shortMsg, detail);
+        }
 
-            if (code == 400 || code == 413 || code == 422)
+        // 移植自雲端 src/providers.ts 的 extractUpstreamError
+        public static string ExtractUpstreamError(string rawText)
+        {
+            string trimmed = (rawText ?? "").Trim();
+            if (trimmed.Length == 0) return "";
+            string fallback = trimmed.Length > 2000 ? trimmed.Substring(0, 2000) : trimmed;
+
+            object raw;
+            try
             {
-                return snippet.Length > 0 ? "請求格式錯誤：" + snippet : "請求參數或音訊格式錯誤";
+                raw = Net.CreateSerializer().DeserializeObject(trimmed);
             }
-            return snippet.Length > 0 ? "上游服務錯誤：" + snippet : string.Format("上游服務錯誤 ({0})", code);
+            catch
+            {
+                return fallback;
+            }
+
+            object[] arr = raw as object[];
+            if (arr != null) raw = arr.Length > 0 ? arr[0] : null;
+
+            Dictionary<string, object> parsed = raw as Dictionary<string, object>;
+            if (parsed == null) return fallback;
+
+            object errObj;
+            if (parsed.TryGetValue("error", out errObj))
+            {
+                string errStr = NonBlank(errObj);
+                if (errStr != null) return errStr;
+
+                Dictionary<string, object> errDict = errObj as Dictionary<string, object>;
+                object msgObj;
+                if (errDict != null && errDict.TryGetValue("message", out msgObj))
+                {
+                    string msg = NonBlank(msgObj);
+                    if (msg != null) return msg;
+                }
+            }
+
+            object topMsg;
+            if (parsed.TryGetValue("message", out topMsg))
+            {
+                string msg = NonBlank(topMsg);
+                if (msg != null) return msg;
+            }
+
+            object detailObj;
+            if (parsed.TryGetValue("detail", out detailObj))
+            {
+                string detailStr = NonBlank(detailObj);
+                if (detailStr != null) return detailStr;
+
+                object[] detailArr = detailObj as object[];
+                if (detailArr != null && detailArr.Length > 0)
+                {
+                    Dictionary<string, object> first = detailArr[0] as Dictionary<string, object>;
+                    object firstMsg;
+                    if (first != null && first.TryGetValue("msg", out firstMsg))
+                    {
+                        string msg = NonBlank(firstMsg);
+                        if (msg != null) return msg;
+                    }
+                }
+            }
+
+            return fallback;
+        }
+
+        private static string NonBlank(object value)
+        {
+            string s = value as string;
+            if (s == null) return null;
+            s = s.Trim();
+            return s.Length > 0 ? s : null;
         }
 
         public static string MaskSecret(string text, string secret)

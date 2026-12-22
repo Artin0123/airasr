@@ -12,7 +12,7 @@ namespace AirAsrClient
     public sealed class GoogleLiveClient : IDisposable
     {
         private const int MaxQueuedChunks = 50; // ~5 seconds of 100ms chunks
-        private const int ConnectTimeoutMs = 15000;
+        private const int ConnectTimeoutMs = Net.TimeoutSeconds * 1000;
         private const int FinishTotalWaitMs = 5000;
         private const int FinishSilenceMs = 4000;
 
@@ -165,8 +165,7 @@ namespace AirAsrClient
                 SendTextFrame(setupJson);
 
                 byte[] buffer = new byte[16384];
-                JavaScriptSerializer recvSerializer = new JavaScriptSerializer();
-                recvSerializer.MaxJsonLength = 16 * 1024 * 1024;
+                JavaScriptSerializer recvSerializer = Net.CreateSerializer();
                 using (MemoryStream msgStream = new MemoryStream())
                 {
                     while (!_disposed && !_cts.IsCancellationRequested && _ws.State == WebSocketState.Open)
@@ -250,8 +249,7 @@ namespace AirAsrClient
                     }
                 }
 
-                JavaScriptSerializer serializer = new JavaScriptSerializer();
-                serializer.MaxJsonLength = 16 * 1024 * 1024;
+                JavaScriptSerializer serializer = Net.CreateSerializer();
 
                 while (!_disposed && !_serverClosed && _ws.State == WebSocketState.Open)
                 {
@@ -372,10 +370,9 @@ namespace AirAsrClient
                     inputAudioTranscription["customVocabulary"] = vocabTerms.ToArray();
                 }
             }
-            if (!string.IsNullOrWhiteSpace(rt.lang) &&
-                !string.Equals(rt.lang.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+            if (Providers.HasExplicitLang(rt.lang))
             {
-                inputAudioTranscription["languageCodes"] = new string[] { rt.lang.Trim() };
+                inputAudioTranscription["languageCodes"] = new string[] { rt.lang };
             }
 
             Dictionary<string, object> setup = new Dictionary<string, object>();
@@ -386,14 +383,14 @@ namespace AirAsrClient
             Dictionary<string, object> root = new Dictionary<string, object>();
             root["setup"] = setup;
 
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
+            JavaScriptSerializer serializer = Net.CreateSerializer();
             return serializer.Serialize(root);
         }
 
         private static string BuildAudioChunkJson(JavaScriptSerializer serializer, byte[] pcmChunk)
         {
             Dictionary<string, object> audio = new Dictionary<string, object>();
-            audio["mimeType"] = "audio/pcm;rate=16000";
+            audio["mimeType"] = "audio/pcm;rate=" + AudioCapture.SampleRate;
             audio["data"] = Convert.ToBase64String(pcmChunk);
 
             Dictionary<string, object> realtimeInput = new Dictionary<string, object>();

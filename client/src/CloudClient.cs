@@ -22,15 +22,8 @@ namespace AirAsrClient
         private static HttpClient CreateHttpClient()
         {
             HttpClient client = new HttpClient();
-            client.Timeout = TimeSpan.FromSeconds(15);
+            client.Timeout = TimeSpan.FromSeconds(Net.TimeoutSeconds);
             return client;
-        }
-
-        private static JavaScriptSerializer CreateSerializer()
-        {
-            JavaScriptSerializer serializer = new JavaScriptSerializer();
-            serializer.MaxJsonLength = 16 * 1024 * 1024;
-            return serializer;
         }
 
         public static CloudCache SyncSettings(string cloudUrl, string authToken, out string error)
@@ -81,7 +74,7 @@ namespace AirAsrClient
                             return null;
                         }
 
-                        JavaScriptSerializer serializer = CreateSerializer();
+                        JavaScriptSerializer serializer = Net.CreateSerializer();
                         SettingsResponseEnvelope env = serializer.Deserialize<SettingsResponseEnvelope>(body);
                         if (env == null || !env.ok || env.settings == null)
                         {
@@ -145,7 +138,7 @@ namespace AirAsrClient
             if (string.IsNullOrWhiteSpace(body)) return "";
             try
             {
-                JavaScriptSerializer serializer = CreateSerializer();
+                JavaScriptSerializer serializer = Net.CreateSerializer();
                 SettingsResponseEnvelope env = serializer.Deserialize<SettingsResponseEnvelope>(body);
                 if (env != null && !string.IsNullOrWhiteSpace(env.message))
                 {
@@ -164,7 +157,7 @@ namespace AirAsrClient
             if (s.sources == null) s.sources = new SourcesContainer();
             if (s.sources.single == null) s.sources.single = new SingleSourcesGroup();
             if (s.sources.single.groq == null) s.sources.single.groq = new SingleSourceConfig();
-            if (s.sources.single.google == null) s.sources.single.google = new SingleSourceConfig();
+            if (s.sources.single.google == null) s.sources.single.google = new GoogleSingleSourceConfig();
             if (s.sources.single.mistral == null) s.sources.single.mistral = new SingleSourceConfig();
             if (s.sources.realtime == null) s.sources.realtime = new RealtimeSourcesGroup();
             if (s.sources.realtime.google == null) s.sources.realtime.google = new RealtimeSourceConfig();

@@ -50,16 +50,18 @@ client/                         # WinForms 本地客戶端（csc.exe / .NET Fram
   build.ps1                     # 呼叫 Framework64\v4.0.30319\csc.exe 編譯單一 exe
   test.ps1                      # 編譯並執行桌面端自動化單元測試，跑完自動清除暫存測試檔
   tests/
-    ClientTests.cs              # 桌面端單元測試（x64 INPUT 大小、詞彙、遮罩、快捷鍵、WAV、統計）
+    ClientTests.cs              # 桌面端單元測試（x64 INPUT 大小、詞彙、遮罩、上游錯誤擷取、設定格式、快捷鍵、WAV、統計）
   src/
     Program.cs                  # 入口、單實例 Mutex、Per-Monitor DPI、工作列視窗管理
     Models.cs                   # 本機設定、雲端設定快照、紀錄項目模型
     LocalStore.cs               # 本機設定（local_config.json）與雲端快取（cloud_cache.json）
     CloudClient.cs              # GET /api/settings 同步雲端設定
+    Net.cs                      # 共用網路逾時（30 秒：雲端 20 秒不含上傳，客戶端含上傳，多留 10 秒）與 JSON 序列化設定
+    Theme.cs                    # 設定視窗與膠囊共用配色
     AudioCapture.cs             # winmm.dll waveIn 16 kHz mono PCM16 擷取、WAV 封裝與 5 秒回放
     Providers.cs                # groq / google / mistral 單次轉寫 + LLM 文字潤飾
     GoogleLiveClient.cs         # ClientWebSocket 直連 google Gemini Live 即時轉寫
-    HotkeyManager.cs            # Raw Input 全域快捷鍵（支援單鍵與組合鍵、固定切換觸發）與 Esc 取消
+    HotkeyManager.cs            # Raw Input 全域快捷鍵（切換觸發、嚴格區分左右、組合規則與衝突偵測、殘留按鍵清理）與 Esc 取消
     PasteInjector.cs            # Ctrl+V / Ctrl+Shift+V / Shift+Insert、提權偵測與剪貼簿備份還原
     SoundCue.cs                 # 背景執行緒開始／結束提示音
     CapsuleForm.cs              # 可拖曳、固定大小 GDI+ UpdateLayeredWindow 懸浮膠囊
@@ -315,7 +317,7 @@ docs/
   client\src\*.cs
 ```
 
-桌面端單元測試可透過 `.\client\test.ps1` 執行（以相同 `csc.exe` 編譯 `client/tests/ClientTests.cs` 驗證 x64 `INPUT` 結構大小、詞彙解析、金鑰遮罩、快捷鍵正規化、WAV 封裝與紀錄統計，跑完自動清除暫存測試檔）。
+桌面端單元測試可透過 `.\client\test.ps1` 執行（以相同 `csc.exe` 編譯 `client/tests/ClientTests.cs` 驗證 x64 `INPUT` 結構大小、詞彙解析、金鑰遮罩、上游錯誤擷取與錯誤細節格式、雲端設定格式、快捷鍵規則與觸發邏輯、WAV 封裝與紀錄統計，跑完自動清除暫存測試檔）。
 
 ### 7.2 工作列與主設定視窗（2 分頁，無系統匣與彈窗）
 
@@ -324,7 +326,7 @@ docs/
 1. **分頁 1 — 設定**：
    - **雲端連線**：網頁網址（`cloudUrl`）、連線密碼（同 `AUTH_TOKEN`，遮罩＋顯示切換）、「立即同步」按鈕、「開啟網頁」按鈕，以及單行唯讀雲端摘要（顯示最後同步時間、單次／即時來源；未設定時顯示引導）。
    - **聽寫模式**：單選 `單次聽寫` / `即時聽寫`（固定切換觸發、上限 60 秒、`Esc` 取消）。
-   - **快捷鍵與麥克風測試**：按鍵錄製框（支援單鍵與組合鍵，區分 `Right Ctrl`、`Right Shift`、`Right Alt`，禁止 `Esc` 與 `Win`）旁附「測試麥克風」按鈕，按下後於記憶體錄製 5 秒 16 kHz mono 音訊並立即回放（不寫入硬碟、不呼叫轉寫 API；按鈕顯示 `錄音中...` → `回放中...` 狀態，聽寫進行中停用）。
+   - **快捷鍵與麥克風測試**：按鍵錄製框（可用：單獨一個 `Left Ctrl` 或 `Right Ctrl`（放開時觸發，按住期間按了其他鍵就不觸發）、`Ctrl`（可加 `Shift`）加一個字母、數字或功能鍵、`Alt` 或 `Shift` 加一個功能鍵；修飾鍵嚴格區分左右；不可用：單獨一般鍵與功能鍵、`Win`、`F12`、`Ctrl + Alt`、左右同鍵、超過 3 鍵與常用快捷鍵保留清單；規則依 `RegisterHotKey`、Microsoft 鍵盤設計指南與 Wispr Flow 的快捷鍵規則；存檔時另以 `RegisterHotKey` 試註冊偵測已被其他執行中程式占用的組合；不可用時於框內顯示原因並繼續錄製；錄製中暫停全域快捷鍵，按 `Esc` 或離開錄製框即取消；設定檔中不符規則的快捷鍵於啟動時改回 `Right Ctrl` 並寫入紀錄）旁附「測試麥克風」按鈕，按下後於記憶體錄製 5 秒 16 kHz mono 音訊並立即回放（不寫入硬碟、不呼叫轉寫 API；按鈕顯示 `錄音中...` → `回放中...` 狀態，聽寫進行中停用）。
    - **寫入方式**：下拉選單三選一：`Ctrl + V`、`Ctrl + Shift + V`、`Shift + Insert`（單次模式於結束後整段一次貼上；即時模式於收到 `google` Live 句級定稿時逐段貼上；貼上成功還原原剪貼簿，失敗或偵測到提權視窗時保留結果於剪貼簿）。
    - **功能開關（存於本地 `local_config.json`）**：`文字潤飾`（`usePolish`，單次聽寫完成後自動呼叫潤飾）、`詞彙表`（`useVocab`，單次與即時聽寫皆可帶入雲端詞彙清單）、`提示音`（`sound`，開始 1046 Hz / 結束 784 Hz，90 ms，非阻塞背景執行緒播放）。
 2. **分頁 2 — 紀錄**：

@@ -8,7 +8,7 @@ namespace AirAsrClient
 {
     public sealed class AudioCapture : IDisposable
     {
-        private const int SampleRate = 16000;
+        public const int SampleRate = 16000;
         private const int Channels = 1;
         private const int BitsPerSample = 16;
         private const int BufferMs = 100;
