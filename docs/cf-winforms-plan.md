@@ -47,7 +47,7 @@ scripts/
   build.mjs                     # 同時建置 public/_worker.js 與 public/dist/bundle.js
 tests/                          # node --test 單元測試（lines、vocab、worker 路由與驗證）
 client/                         # WinForms 本地客戶端（csc.exe / .NET Framework 4.x / C# 5）
-  build.ps1                     # 呼叫 Framework64\v4.0.30319\csc.exe 編譯單一 exe
+  build.ps1                     # 以 svg2ico.cs 把 public\favicon.svg 轉成圖示，再用 csc.exe 編譯內嵌圖示的單一 exe
   test.ps1                      # 編譯並執行桌面端自動化單元測試，跑完自動清除暫存測試檔
   tests/
     ClientTests.cs              # 桌面端單元測試（x64 INPUT 大小、詞彙、遮罩、上游錯誤擷取與對應、取消／逾時、設定格式、快捷鍵與過時按鍵、貼上等待、WAV、音量比例、膠囊文字寬度與點擊判斷、紀錄格式與統計）
@@ -66,7 +66,7 @@ client/                         # WinForms 本地客戶端（csc.exe / .NET Fram
     SoundCue.cs                 # 背景執行緒開始／結束提示音
     CapsuleForm.cs              # 可拖曳、固定大小 GDI+ UpdateLayeredWindow 懸浮膠囊（版型、文字、位置）
     CapsuleRenderer.cs          # 膠囊浮凸外框、內凹區、陰影與光暈的軟體合成（無鋸齒、結果快取）
-    LogStore.cs                 # 單一本地紀錄檔（data/logs.jsonl），自動保留最近 7 天並計算統計
+    LogStore.cs                 # 單一本地紀錄檔（logs.jsonl），自動保留最近 7 天並計算統計
     SettingsForm.cs             # WinForms 2 分頁設定視窗（設定 / 紀錄）
     DictationController.cs      # 單次與即時聽寫狀態機、60 秒計時與背景串行貼上佇列
 docs/
@@ -175,9 +175,9 @@ docs/
 
 - 網頁端「轉寫頁」的本地偏好（來源 `airasr_source`、詞彙表 `airasr_use_vocab`、文字潤飾 `airasr_use_polish`、時間戳開關 `airasr_file_timestamps`）皆存放於瀏覽器 `localStorage`，不寫入 KV。
 
-### 3.2 本地客戶端檔案（位於執行檔同層 `data/`）
+### 3.2 本地客戶端檔案（與執行檔放在同一資料夾）
 
-1. **`data/local_config.json`**：
+1. **`local_config.json`**：
 
    ```json
    {
@@ -193,8 +193,8 @@ docs/
      "capsuleY": -1
    }
    ```
-2. **`data/cloud_cache.json`**：最近一次自 `GET /api/settings` 同步的設定快照與 `syncedAt` 時間戳。
-3. **`data/logs.jsonl`**：單一份本地紀錄檔（每行一筆 JSON，僅保留最近 7 天，超過 `now - 7 * 86400 * 1000` 自動修剪）：
+2. **`cloud_cache.json`**：最近一次自 `GET /api/settings` 同步的設定快照與 `syncedAt` 時間戳。
+3. **`logs.jsonl`**：單一份本地紀錄檔（每行一筆 JSON，僅保留最近 7 天，超過 `now - 7 * 86400 * 1000` 自動修剪）：
 
    ```json
    {"timestamp":1730000000000,"type":"transcript","source":"groq","mode":"single","app":"Code.exe","duration":5.2,"elapsed":1.1,"chars":42,"summary":"groq 單次聽寫完成","detail":"轉寫完整內容","session":1730000000000,"resent":false}
@@ -334,7 +334,7 @@ docs/
    - **膠囊**：「試錄 5 秒」與「恢復預設位置」兩顆按鈕。試錄叫出膠囊，於記憶體錄製 5 秒 16 kHz mono 音訊（與網頁版相同多錄 0.5 秒，計時停在 `0:05`）後立即回放，回放時計時跟著播放位置、音量條顯示錄到的聲音；不寫入硬碟、不呼叫轉寫 API、不播提示音；試錄中可直接拖曳膠囊調整位置，按 `Esc` 中止，快捷鍵不理會，聽寫進行中不能開始；有錄音等待重送時，試錄結束後放回該膠囊。「恢復預設位置」清除記住的 `capsuleX`、`capsuleY`，膠囊顯示中時立即移回主螢幕底部置中。
 2. **分頁 2 — 紀錄**：
    - 頂部單行統計句（明確標註「**最近 7 天**」）：例如「最近 7 天聽寫 12 次，共 3 分 12 秒、1,234 字」，沒有紀錄時顯示「最近 7 天還沒有聽寫紀錄」。
-   - 單一完整紀錄檢視區（唯讀多行深色文字框，可直接反白選取複製）：永遠完整顯示最近 7 天內所有紀錄（`data/logs.jsonl`），不設篩選器、清除鈕或額外複製鈕。每筆一行標題、內容縮排於下：單次為「單次聽寫 3.2 秒，由 Groq 處理 1.1 秒，貼到 Code.exe」；即時模式同一次的各句合成一段「即時聽寫 12 秒，由 Google 轉寫，貼到 Code.exe」；錯誤直接寫錯誤句（如「轉寫失敗」），只有細節比標題多資訊時才另寫細節行（HTTP 錯誤為「狀態碼」與上游訊息兩行，格式與網頁版相同；回應不是 JSON 或格式不認得時改放原始回應內容，最多 2000 字；即時模式為 WebSocket 關閉代碼與原因，或完整例外訊息鏈）；不知道前景程式時省略「貼到」。
+   - 單一完整紀錄檢視區（唯讀多行深色文字框，可直接反白選取複製）：永遠完整顯示最近 7 天內所有紀錄（`logs.jsonl`），不設篩選器、清除鈕或額外複製鈕。每筆一行標題、內容縮排於下：單次為「單次聽寫 3.2 秒，由 Groq 處理 1.1 秒，貼到 Code.exe」；即時模式同一次的各句合成一段「即時聽寫 12 秒，由 Google 轉寫，貼到 Code.exe」；錯誤直接寫錯誤句（如「轉寫失敗」），只有細節比標題多資訊時才另寫細節行（HTTP 錯誤為「狀態碼」與上游訊息兩行，格式與網頁版相同；回應不是 JSON 或格式不認得時改放原始回應內容，最多 2000 字；即時模式為 WebSocket 關閉代碼與原因，或完整例外訊息鏈）；不知道前景程式時省略「貼到」。
 
 ### 7.3 懸浮膠囊（`CapsuleForm`）
 

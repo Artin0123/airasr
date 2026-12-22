@@ -1,14 +1,11 @@
 ﻿$ErrorActionPreference = "Stop"
 
 $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-if (-not (Test-Path $csc)) {
-  throw "找不到 csc.exe: $csc"
-}
+if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework\v4.0.30319\csc.exe" }
+if (-not (Test-Path $csc)) { throw "找不到 .NET Framework csc.exe" }
 
 $distDir = Join-Path $PSScriptRoot "dist"
-if (-not (Test-Path $distDir)) {
-  New-Item -ItemType Directory -Path $distDir | Out-Null
-}
+New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
 $testExe = Join-Path $distDir "airasr-client-tests.exe"
 $sources = Get-ChildItem -Path (Join-Path $PSScriptRoot "src") -Filter "*.cs" |
@@ -18,6 +15,8 @@ $testSource = Join-Path $PSScriptRoot "tests\ClientTests.cs"
 
 & $csc `
   /nologo `
+  /utf8output `
+  /codepage:65001 `
   /target:exe `
   /platform:x64 `
   "/out:$testExe" `

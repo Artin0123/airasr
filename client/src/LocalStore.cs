@@ -9,17 +9,10 @@ namespace AirAsrClient
     {
         private static readonly JavaScriptSerializer Json = Net.CreateSerializer();
 
+        // 設定檔與紀錄檔直接放在執行檔旁邊
         public static string DataDir
         {
-            get
-            {
-                string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "data");
-                if (!Directory.Exists(dir))
-                {
-                    Directory.CreateDirectory(dir);
-                }
-                return dir;
-            }
+            get { return AppDomain.CurrentDomain.BaseDirectory; }
         }
 
         private static string ConfigPath

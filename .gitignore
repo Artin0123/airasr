@@ -2,7 +2,6 @@ node_modules/
 public/_worker.js
 public/dist/
 client/dist/
-client/data/
 .dev.vars
 .wrangler/
 settings-backup.json

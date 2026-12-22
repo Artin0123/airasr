@@ -118,6 +118,7 @@ namespace AirAsrClient
             }
 
             Text = "airasr";
+            Icon = LoadAppIcon();
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
@@ -157,6 +158,22 @@ namespace AirAsrClient
         private int S(int px)
         {
             return (int)Math.Round(px * _dpiScale);
+        }
+
+        // build.ps1 以 /resource 內嵌的多尺寸圖示；未內嵌（例如 test.ps1 編譯）時回傳 null 使用預設圖示
+        private static Icon LoadAppIcon()
+        {
+            try
+            {
+                using (System.IO.Stream s = typeof(SettingsForm).Assembly.GetManifestResourceStream("AirAsrClient.app.ico"))
+                {
+                    return s == null ? null : new Icon(s);
+                }
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         private static void ApplyDarkTitleBar(IntPtr hwnd)

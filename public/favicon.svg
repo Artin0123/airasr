@@ -4,7 +4,7 @@
   <rect x="2" y="2" width="60" height="60" rx="12" fill="none" stroke="#2b3242" stroke-width="2" />
   <rect x="26" y="13" width="12" height="24" rx="6" fill="#4f8cff" />
   <path
-    d="M19 30v4a13 13 0 0 0 26 0v-4"
+    d="M19 30v4c0 7.18 5.82 13 13 13c7.18 0 13-5.82 13-13v-4"
     fill="none"
     stroke="#e6eaf2"
     stroke-width="3.5"
