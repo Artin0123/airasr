@@ -226,10 +226,16 @@ input[type="radio"]:hover:not(:disabled) {
 }
 
 .logout-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  /* 與 .top-nav-btn 相同的置中補償 */
+  padding: 0 14px 1px;
+  line-height: 1;
   background: transparent;
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 10px;
+  border-radius: 8px;
   cursor: pointer;
   color: var(--muted);
 }
