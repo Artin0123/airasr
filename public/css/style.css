@@ -195,10 +195,17 @@ input[type="radio"]:hover:not(:disabled) {
 }
 
 .top-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  /* 微軟雅黑的字形在行框內偏下，底部多留 1px 讓文字視覺置中 */
+  padding: 0 16px 1px;
+  line-height: 1;
+  font-size: 15px;
   background: transparent;
   border: 0;
-  border-radius: 6px;
-  padding: 6px 12px;
+  border-radius: 8px;
   cursor: pointer;
   color: var(--muted);
   font-weight: 600;
