@@ -29,7 +29,6 @@ namespace AirAsrClient
         private const int WindowHeight = 524;
         private const int WindowMinWidth = 520;
         private const int WindowMinHeight = 440;
-        private const int MicTestRecordMs = 5000;
 
         // 原生 Flat 下拉選單停用時，外框改灰、兩圈內框改淺灰；內框右緣緊貼箭頭區，箭頭區因此看起來往左變寬 2px。
         // 繪製完後依 WinForms FlatComboAdapter 的幾何，把這幾圈框一律蓋回啟用時的顏色，兩種狀態寬度一致
@@ -82,7 +81,7 @@ namespace AirAsrClient
         private TextBox _cloudUrlBox;
         private TextBox _authTokenBox;
         private Button _toggleTokenBtn;
-        private Button _syncBtn;
+        private FlatButton _syncBtn;
         private Button _openWebBtn;
         private Label _summaryLabel;
 
@@ -90,11 +89,12 @@ namespace AirAsrClient
         private RadioButton _realtimeRadio;
         private ComboBox _singleSourceCombo;
         private TextBox _hotkeyBox;
+        private Label _hotkeyHint;
         private ComboBox _writeMethodCombo;
         private CheckBox _polishCheck;
         private CheckBox _vocabCheck;
         private CheckBox _soundCheck;
-        private Button _micTestBtn;
+        private FlatButton _micTestBtn;
 
         private Label _statsLabel;
         private TextBox _logsBox;
@@ -104,7 +104,6 @@ namespace AirAsrClient
         // 錄製中按過的一般鍵，以及最近一次按下時的完整組合（修飾鍵 + 一般鍵）
         private readonly HashSet<string> _capturedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _capturedCombo = new List<string>();
-        private volatile bool _micTesting;
 
 
         public SettingsForm(LocalConfig config, CloudCache cache, DictationController controller)
@@ -345,9 +344,12 @@ namespace AirAsrClient
             _singleSourceCombo = MakeCombo("groq", "google", "mistral");
             AddFormRow(grid, row++, "單次來源", _singleSourceCombo);
 
-            // 快捷鍵 + 測試麥克風
+            // 快捷鍵
             // 取得鍵盤焦點（含視窗切回來）或點擊時開始錄製；失去焦點（含切到別的視窗）時結束
             FieldBox hotkeyField = MakeField();
+            // 與下拉選單同寬，不跟著視窗拉長（FieldBox 預設左右貼齊）
+            hotkeyField.Anchor = AnchorStyles.Left;
+            hotkeyField.Width = S(ComboWidth);
             _hotkeyBox = hotkeyField.Input;
             _hotkeyBox.ReadOnly = true;
             _hotkeyBox.Cursor = Cursors.Hand;
@@ -357,9 +359,26 @@ namespace AirAsrClient
             _hotkeyBox.KeyDown += OnHotkeyBoxKeyDown;
             _hotkeyBox.KeyUp += OnHotkeyBoxKeyUp;
 
-            _micTestBtn = MakeButton("測試麥克風", false);
-            _micTestBtn.Click += delegate { RunMicTest(); };
-            AddFormRow(grid, row++, "快捷鍵", MakeInputWithButton(hotkeyField, _micTestBtn));
+            // 框內只放按鍵；提示與不可用的原因放在框右邊，框維持與下拉選單同寬，長句也不會被切掉
+            _hotkeyHint = new Label();
+            _hotkeyHint.AutoSize = false;
+            _hotkeyHint.AutoEllipsis = true;
+            _hotkeyHint.Dock = DockStyle.Fill;
+            _hotkeyHint.TextAlign = ContentAlignment.MiddleLeft;
+            _hotkeyHint.ForeColor = Theme.Muted;
+            _hotkeyHint.Margin = new Padding(S(ButtonGapX), 0, 0, 0);
+            TableLayoutPanel hotkeyRow = new TableLayoutPanel();
+            hotkeyRow.Dock = DockStyle.Fill;
+            hotkeyRow.ColumnCount = 2;
+            hotkeyRow.RowCount = 1;
+            hotkeyRow.Margin = Padding.Empty;
+            hotkeyRow.Padding = Padding.Empty;
+            hotkeyRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            hotkeyRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            hotkeyRow.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            hotkeyRow.Controls.Add(hotkeyField, 0, 0);
+            hotkeyRow.Controls.Add(_hotkeyHint, 1, 0);
+            AddFormRow(grid, row++, "快捷鍵", hotkeyRow);
 
             // 寫入方式
             _writeMethodCombo = MakeCombo("Ctrl + V", "Ctrl + Shift + V", "Shift + Insert");
@@ -377,10 +396,16 @@ namespace AirAsrClient
             optsRow.Controls.Add(_soundCheck);
             AddFormRow(grid, row++, "功能開關", optsRow);
 
-            // 膠囊位置：拖曳後會記住，這裡可以恢復成主螢幕底部置中
-            Button resetCapsuleBtn = MakeButton("恢復預設", false);
+            // 膠囊：試錄會叫出膠囊錄 5 秒再回放，順便看位置、拖到想要的地方；拖曳後會記住，可恢復成主螢幕底部置中
+            FlowLayoutPanel capsuleRow = MakeInlineFlow();
+            _micTestBtn = MakeButton("試錄 5 秒", false);
+            _micTestBtn.Click += delegate { RunCapsuleTest(); };
+            Button resetCapsuleBtn = MakeButton("恢復預設位置", false);
+            resetCapsuleBtn.Margin = new Padding(S(ButtonGapX), 0, 0, 0);
             resetCapsuleBtn.Click += delegate { _controller.ResetCapsulePosition(); };
-            AddFormRow(grid, row++, "膠囊位置", resetCapsuleBtn);
+            capsuleRow.Controls.Add(_micTestBtn);
+            capsuleRow.Controls.Add(resetCapsuleBtn);
+            AddFormRow(grid, row++, "膠囊", capsuleRow);
 
             page.Controls.Add(grid);
         }
@@ -529,18 +554,57 @@ namespace AirAsrClient
             return cb;
         }
 
-        private Button MakeButton(string text, bool primary)
+        // WinForms 的 Enabled = false 會用系統的停用色畫字，在深色底上變成看不清的深色。
+        // 所以不能按的狀態用 Available 表示：不能按時字變灰（與停用的下拉選單同一個 Theme.Muted）、底色改成一般按鈕、
+        // 滑鼠移過不變色、點擊與鍵盤觸發都不作用
+        private sealed class FlatButton : Button
         {
-            Button btn = new Button();
+            private readonly bool _primary;
+            private bool _available = true;
+
+            public FlatButton(bool primary)
+            {
+                _primary = primary;
+                ApplyLook();
+            }
+
+            public bool Available
+            {
+                get { return _available; }
+                set
+                {
+                    if (_available == value) return;
+                    _available = value;
+                    ApplyLook();
+                }
+            }
+
+            private void ApplyLook()
+            {
+                bool accent = _primary && _available;
+                BackColor = accent ? Theme.Accent : Theme.Surface2;
+                ForeColor = !_available ? Theme.Muted : (_primary ? Color.White : Theme.Text);
+                FlatAppearance.BorderColor = accent ? Theme.Accent : Theme.Border;
+                // Color.Empty 代表用預設的滑鼠移過效果；不能按時固定成底色，看起來不會有反應
+                FlatAppearance.MouseOverBackColor = _available ? Color.Empty : BackColor;
+                FlatAppearance.MouseDownBackColor = _available ? Color.Empty : BackColor;
+                Cursor = _available ? Cursors.Hand : Cursors.Default;
+            }
+
+            protected override void OnClick(EventArgs e)
+            {
+                if (_available) base.OnClick(e);
+            }
+        }
+
+        private FlatButton MakeButton(string text, bool primary)
+        {
+            FlatButton btn = new FlatButton(primary);
             btn.Text = text;
             btn.Size = new Size(S(ButtonWidth), S(FieldHeight));
             btn.Anchor = AnchorStyles.Left;
             btn.Margin = Padding.Empty;
             btn.FlatStyle = FlatStyle.Flat;
-            btn.BackColor = primary ? Theme.Accent : Theme.Surface2;
-            btn.ForeColor = primary ? Color.White : Theme.Text;
-            btn.FlatAppearance.BorderColor = primary ? Theme.Accent : Theme.Border;
-            btn.Cursor = Cursors.Hand;
             return btn;
         }
 
@@ -632,7 +696,8 @@ namespace AirAsrClient
             _controller.SetHotkeyPaused(true);
             _capturedKeys.Clear();
             _capturedCombo.Clear();
-            _hotkeyBox.Text = "請按下快捷鍵，Esc 取消";
+            _hotkeyBox.Text = "請按下快捷鍵";
+            SetHotkeyHint("Esc 取消", false);
         }
 
         // 結束錄製（取消或存檔後）：恢復全域快捷鍵與顯示文字，不依賴焦點移動
@@ -644,6 +709,13 @@ namespace AirAsrClient
             _capturedKeys.Clear();
             _capturedCombo.Clear();
             _hotkeyBox.Text = _config.hotkey;
+            SetHotkeyHint("", false);
+        }
+
+        private void SetHotkeyHint(string text, bool isError)
+        {
+            _hotkeyHint.Text = text;
+            _hotkeyHint.ForeColor = isError ? Theme.Danger : Theme.Muted;
         }
 
         private void OnHotkeyBoxKeyDown(object sender, KeyEventArgs e)
@@ -670,6 +742,7 @@ namespace AirAsrClient
             }
             _capturedCombo.AddRange(_capturedKeys);
             _hotkeyBox.Text = HotkeyManager.FormatHotkey(_capturedCombo);
+            SetHotkeyHint("Esc 取消", false);
         }
 
         // 第一個鍵放開時判定
@@ -685,7 +758,9 @@ namespace AirAsrClient
                 // 不可用：顯示原因並繼續錄製，按 Esc 或點別處即取消
                 _capturedKeys.Clear();
                 _capturedCombo.Clear();
-                _hotkeyBox.Text = combo + " 不可用：" + error;
+                // 框裡留著剛按的組合，原因用紅字寫在旁邊
+                _hotkeyBox.Text = combo;
+                SetHotkeyHint("不可用：" + error, true);
                 return;
             }
             _config.hotkey = combo;
@@ -703,7 +778,7 @@ namespace AirAsrClient
                 return;
             }
 
-            _syncBtn.Enabled = false;
+            _syncBtn.Available = false;
             _syncBtn.Text = "同步中...";
 
             Thread t = new Thread(delegate()
@@ -712,7 +787,7 @@ namespace AirAsrClient
                 CloudCache updated = CloudClient.SyncSettings(_config.cloudUrl, _config.authToken, out err);
                 BeginInvoke((Action)delegate
                 {
-                    _syncBtn.Enabled = true;
+                    _syncBtn.Available = true;
                     _syncBtn.Text = "立即同步";
                     if (updated != null)
                     {
@@ -752,45 +827,15 @@ namespace AirAsrClient
             _summaryLabel.Text = string.Format("已同步 {0:MM-dd HH:mm} · 單次：{1} · 即時：google", dt, singleName);
         }
 
-        private void RunMicTest()
+        // 試錄走膠囊：計時、音量條、回放進度都看膠囊，按鈕只在進行中停用
+        private void RunCapsuleTest()
         {
-            if (_micTesting || _controller.IsBusy) return;
-            _micTesting = true;
-            _micTestBtn.Enabled = false;
-            _micTestBtn.Text = "錄音中...";
-
-            Thread t = new Thread(delegate()
+            if (!_micTestBtn.Available) return;
+            bool started = _controller.StartCapsuleTest(delegate
             {
-                AudioCapture cap = new AudioCapture();
-                try
-                {
-                    cap.Start();
-                    Thread.Sleep(MicTestRecordMs);
-                    double dur;
-                    double peak;
-                    byte[] pcm = cap.Stop(out dur, out peak);
-                    byte[] wav = AudioCapture.WrapPcmAsWav(pcm);
-
-                    BeginInvoke((Action)delegate { _micTestBtn.Text = "回放中..."; });
-                    AudioCapture.PlayWavSync(wav);
-                }
-                catch { }
-                finally
-                {
-                    cap.Dispose();
-                    _micTesting = false;
-                    if (IsHandleCreated && !IsDisposed)
-                    {
-                        BeginInvoke((Action)delegate
-                        {
-                            _micTestBtn.Text = "測試麥克風";
-                            _micTestBtn.Enabled = true;
-                        });
-                    }
-                }
+                if (!IsDisposed) _micTestBtn.Available = true;
             });
-            t.IsBackground = true;
-            t.Start();
+            if (started) _micTestBtn.Available = false;
         }
 
         public void RefreshLogs()
@@ -798,11 +843,7 @@ namespace AirAsrClient
             List<LogEntry> entries = LogStore.LoadAndPrune();
             LogStats stats = LogStore.ComputeStats(entries);
 
-            _statsLabel.Text = string.Format(
-                "最近 7 天：字數 {0} · 時間 {1:F1}s · 次數 {2}",
-                stats.chars,
-                stats.duration,
-                stats.count);
+            _statsLabel.Text = LogStore.FormatStats(stats);
 
             if (entries.Count == 0)
             {
@@ -812,19 +853,7 @@ namespace AirAsrClient
             }
 
             _logsBox.ForeColor = Theme.Text;
-            StringBuilder sb = new StringBuilder();
-            for (int i = entries.Count - 1; i >= 0; i--)
-            {
-                LogEntry e = entries[i];
-                DateTime dt = LogStore.FromUnixMs(e.timestamp);
-
-                sb.AppendLine(string.Format("[{0:MM-dd HH:mm:ss}] [{1}] {2}", dt, e.app, e.summary));
-                if (!string.IsNullOrEmpty(e.detail))
-                {
-                    sb.AppendLine("  " + e.detail);
-                }
-            }
-            _logsBox.Text = sb.ToString();
+            _logsBox.Text = LogStore.FormatEntries(entries);
         }
     }
 }

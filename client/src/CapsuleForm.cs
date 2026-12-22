@@ -140,7 +140,9 @@ namespace AirAsrClient
         private readonly float[] _bars = new float[6];
         private string _previewText = "";
         private string _errorText = "";
+        private bool _processing;
         private bool _dragging;
+        private bool _dragMoved;
         private Point _dragStartScreen;
         private Point _dragStartAnchor;
         private Action<int, int> _onPositionSaved;
@@ -158,6 +160,11 @@ namespace AirAsrClient
             _errorTimer.Tick += delegate
             {
                 _errorTimer.Stop();
+                // 先通知呼叫端：有錄音在等待重送時，它會改顯示等待重送的膠囊，這時就不收起
+                string expired = _errorText;
+                Action handler = ErrorExpired;
+                if (handler != null) handler();
+                if (_errorText != expired || _errorTimer.Enabled) return;
                 _errorText = "";
                 Hide();
             };
@@ -165,6 +172,7 @@ namespace AirAsrClient
             MouseDown += OnCapsuleMouseDown;
             MouseMove += OnCapsuleMouseMove;
             MouseUp += OnCapsuleMouseUp;
+            MouseCaptureChanged += OnCapsuleCaptureChanged;
         }
 
         protected override CreateParams CreateParams
@@ -229,8 +237,16 @@ namespace AirAsrClient
             tabOffsetX = (w - SingleW) / 2f;
         }
 
+        // 錄音結束、等待結果：保留目前版型（即時模式的預覽文字照常更新），計時格改顯示「處理中」
+        public void ShowProcessing()
+        {
+            _processing = true;
+            if (Visible) RenderFrame();
+        }
+
         public void ShowListening(bool realtime, int savedX, int savedY)
         {
+            _processing = false;
             _errorTimer.Stop();
             _errorText = "";
             _elapsedSeconds = 0;
@@ -242,15 +258,27 @@ namespace AirAsrClient
             RenderFrame();
         }
 
+        // 最新的音量放在正中間兩條，舊的左右對稱往外推，波動從中間往兩側擴散
+        internal static void PushLevelFromCenter(float[] bars, float level)
+        {
+            int n = bars.Length;
+            int half = n / 2;
+            for (int i = 0; i < half - 1; i++)
+            {
+                bars[i] = bars[i + 1];
+                bars[n - 1 - i] = bars[n - 2 - i];
+            }
+            // 條數固定為偶數（6），正中間是 half - 1 與 half 兩條
+            bars[half - 1] = level;
+            bars[half] = level;
+        }
+
         public void UpdateTimerAndLevel(int seconds, double rms)
         {
             _elapsedSeconds = seconds;
-            float norm = (float)Math.Min(1.0, Math.Max(0.12, rms * 4.5));
-            for (int i = 0; i < _bars.Length - 1; i++)
-            {
-                _bars[i] = _bars[i + 1];
-            }
-            _bars[_bars.Length - 1] = norm;
+            // 比例與網頁版音量條相同；0.12 是安靜時仍留一點高度，讓音量條看得出在運作
+            float norm = (float)Math.Max(0.12, AudioCapture.RmsToMeterLevel(rms));
+            PushLevelFromCenter(_bars, norm);
             if (Visible) RenderFrame();
         }
 
@@ -262,17 +290,29 @@ namespace AirAsrClient
 
         public void ShowError(string message, int savedX, int savedY)
         {
+            ShowError(message, savedX, savedY, ErrorShowMs);
+        }
+
+        // showMs 小於等於 0：不自動消失，等呼叫端 HideCapsule 或下一次 ShowListening（等待重送時用）
+        public void ShowError(string message, int savedX, int savedY, int showMs)
+        {
             _errorTimer.Stop();
+            _processing = false;
             _errorText = message ?? "發生錯誤";
             PositionAt(savedX, savedY, false);
             if (!Visible) Show();
             RenderFrame();
-            _errorTimer.Start();
+            if (showMs > 0)
+            {
+                _errorTimer.Interval = showMs;
+                _errorTimer.Start();
+            }
         }
 
         public void HideCapsule()
         {
             _errorTimer.Stop();
+            _processing = false;
             _errorText = "";
             Hide();
         }
@@ -296,10 +336,23 @@ namespace AirAsrClient
             }
         }
 
+        // 點一下（按下後沒有拖曳就放開）；拖曳不會觸發
+        public event Action Clicked;
+
+        // 有時限的錯誤訊息時間到、即將收起膠囊時觸發
+        public event Action ErrorExpired;
+
+        // 與 Win32 DragDetect 相同的規則：任一方向移動超過系統拖曳距離（SM_CXDRAG／SM_CYDRAG）才算拖曳
+        internal static bool ExceedsDragThreshold(int dx, int dy, Size dragSize)
+        {
+            return Math.Abs(dx) > dragSize.Width || Math.Abs(dy) > dragSize.Height;
+        }
+
         private void OnCapsuleMouseDown(object sender, MouseEventArgs e)
         {
             if (e.Button != MouseButtons.Left) return;
             _dragging = true;
+            _dragMoved = false;
             _dragStartScreen = Control.MousePosition;
             _dragStartAnchor = _anchor;
         }
@@ -310,18 +363,41 @@ namespace AirAsrClient
             Point cur = Control.MousePosition;
             int dx = cur.X - _dragStartScreen.X;
             int dy = cur.Y - _dragStartScreen.Y;
+            // 超過門檻前膠囊不動；一旦超過就算拖曳，之後就算移回原點放開也不會變成點擊
+            if (!_dragMoved && !ExceedsDragThreshold(dx, dy, SystemInformation.DragSize)) return;
+            _dragMoved = true;
             _anchor = new Point(_dragStartAnchor.X + dx, _dragStartAnchor.Y + dy);
             RenderFrame();
         }
 
         private void OnCapsuleMouseUp(object sender, MouseEventArgs e)
         {
+            if (e.Button != MouseButtons.Left) return;
+            EndPointerGesture(true);
+        }
+
+        // 按住期間被切走（例如 Alt+Tab）而收不到放開：已拖曳的照樣存位置，沒拖曳的不當成點擊
+        // 正常放開時 WinForms 也會釋放 capture；延到訊息佇列之後再判斷，確保放開事件先處理，點擊不會被吃掉
+        private void OnCapsuleCaptureChanged(object sender, EventArgs e)
+        {
+            if (!_dragging || Capture || !IsHandleCreated) return;
+            BeginInvoke((Action)delegate
+            {
+                if (_dragging && !Capture) EndPointerGesture(false);
+            });
+        }
+
+        private void EndPointerGesture(bool released)
+        {
             if (!_dragging) return;
             _dragging = false;
-            if (_onPositionSaved != null)
+            if (_dragMoved)
             {
-                _onPositionSaved(_anchor.X, _anchor.Y);
+                if (_onPositionSaved != null) _onPositionSaved(_anchor.X, _anchor.Y);
+                return;
             }
+            Action clicked = Clicked;
+            if (released && clicked != null) clicked();
         }
 
         private void RenderFrame()
@@ -466,6 +542,17 @@ namespace AirAsrClient
             return sf;
         }
 
+        // 錯誤短句在 1 倍比例下能否完整放進錯誤膠囊（不被省略號截斷），給測試檢查 DictError 的所有句子
+        internal static bool ErrorTextFits(Graphics g, string text)
+        {
+            float width = ErrorW - 2f * (Rim + TextPadX);
+            using (Font font = CreateTextFont(1f))
+            using (StringFormat sf = CreatePreviewFormat())
+            {
+                return g.MeasureString(text, font, PointF.Empty, sf).Width <= width;
+            }
+        }
+
         private void DrawErrorText(Graphics g, float x, float y, int w, int h, float scale)
         {
             float inset = (Rim + TextPadX) * scale;
@@ -528,6 +615,18 @@ namespace AirAsrClient
         // centerY：計時字面與音量條共用的垂直中心
         private void DrawTimerAndBars(Graphics g, float x, float y, float w, float centerY, float scale)
         {
+            if (_processing)
+            {
+                // 處理中沒有計時與音量可看，整格改成置中的「處理中」，和錄音中一眼就分得出來
+                using (Font font = CreateTextFont(scale))
+                using (SolidBrush textBrush = new SolidBrush(Theme.Text))
+                using (StringFormat sf = CreateLineFormat(StringAlignment.Center))
+                {
+                    DrawInkCentered(g, "處理中", font, textBrush, x, w, centerY, scale, sf);
+                }
+                return;
+            }
+
             string clock = string.Format("{0}:{1:D2}", _elapsedSeconds / 60, _elapsedSeconds % 60);
             // 計時器與預覽文字同字型、同字級，並以同一個中文字的字面高度置中，兩者在各自膠囊中的行位置一致
             using (Font font = CreateTextFont(scale))

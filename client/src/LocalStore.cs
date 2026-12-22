@@ -58,7 +58,7 @@ namespace AirAsrClient
             }
         }
 
-        // 舊版存下、不符合目前規則的快捷鍵改回預設值；有改動時回傳 true
+        // 設定檔是一般 JSON 檔、可能被手動改壞：讀進來的快捷鍵不符合規則時改回預設值；有改動時回傳 true
         internal static bool ResetInvalidHotkey(LocalConfig cfg)
         {
             if (HotkeyManager.Validate(HotkeyManager.ParseHotkey(cfg.hotkey)) == null) return false;

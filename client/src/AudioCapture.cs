@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Media;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -12,6 +11,11 @@ namespace AirAsrClient
         private const int Channels = 1;
         private const int BitsPerSample = 16;
         private const int BufferMs = 100;
+        public const int ChunkMs = BufferMs;  // 每個 OnChunk 的長度
+
+        // 與網頁版相同：錄音上限 60 秒，實際多錄 0.5 秒，讓計時器停在上限秒數一下再結束
+        public const int MaxRecordSeconds = 60;
+        public const int TailMs = 500;
         private const int BufferBytes = SampleRate * (BitsPerSample / 8) * Channels * BufferMs / 1000; // 3200 bytes
         private const int BufferCount = 4;
 
@@ -250,6 +254,16 @@ namespace AirAsrClient
             }
         }
 
+        // 音量條高度比例，移植自網頁版 frontend/audio-wav.ts 的 rmsToMeterPercent：
+        // 以分貝（對數）計算，-52 dB 到 -10 dB 對應 0 到 1，一般講話（約 -30 dB）大約在一半
+        public static double RmsToMeterLevel(double rms)
+        {
+            if (double.IsNaN(rms) || double.IsInfinity(rms) || rms <= 0.001) return 0;
+            double db = 20.0 * Math.Log10(rms);
+            double normalized = (db + 52.0) / 42.0;
+            return Math.Max(0.0, Math.Min(1.0, normalized));
+        }
+
         public static byte[] WrapPcmAsWav(byte[] pcm)
         {
             using (MemoryStream ms = new MemoryStream(44 + pcm.Length))
@@ -270,15 +284,6 @@ namespace AirAsrClient
                 bw.Write(pcm.Length);
                 bw.Write(pcm);
                 return ms.ToArray();
-            }
-        }
-
-        public static void PlayWavSync(byte[] wavBytes)
-        {
-            using (MemoryStream ms = new MemoryStream(wavBytes))
-            using (SoundPlayer player = new SoundPlayer(ms))
-            {
-                player.PlaySync();
             }
         }
 

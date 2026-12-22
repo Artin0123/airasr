@@ -174,6 +174,10 @@ namespace AirAsrClient
         public int chars { get; set; }
         public string summary { get; set; }
         public string detail { get; set; }
+        // 同一次聽寫共用的編號（開始時間的 Unix 毫秒）；即時模式一次會有多句，統計以此算成一次
+        public long session { get; set; }
+        // 這筆是把先前傳送失敗的錄音重送後的結果
+        public bool resent { get; set; }
 
         public LogEntry()
         {

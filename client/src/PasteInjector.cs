@@ -11,7 +11,8 @@ namespace AirAsrClient
     {
         Success,
         ElevatedFallback,
-        ClipboardFailed
+        ClipboardFailed,
+        ModifiersHeld
     }
 
     public static class PasteInjector
@@ -305,12 +306,49 @@ namespace AirAsrClient
             SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
         }
 
+        [DllImport("user32.dll")]
+        private static extern short GetAsyncKeyState(int vKey);
+
+        // 等修飾鍵放開的上限。正常按完組合鍵不到 1 秒就會放開；超過這個時間多半是使用者正按著鍵在做別的事，
+        // 或放開的訊號被其他程式吃掉（鍵卡住）。逾時不貼上，文字留在剪貼簿，不會遺失，也不會卡住後面的貼上
+        internal const int ModifierWaitMs = 2000;
+
+        private static readonly int[] ModifierVks = { 0x10, 0x11, 0x12, 0x5B, 0x5C }; // Shift、Ctrl、Alt、左右 Win
+
+        private static bool AnyModifierHeld()
+        {
+            for (int i = 0; i < ModifierVks.Length; i++)
+            {
+                if ((GetAsyncKeyState(ModifierVks[i]) & 0x8000) != 0) return true;
+            }
+            return false;
+        }
+
+        // 每隔一段時間檢查一次 released，放開就回傳 true；超過 timeoutMs 回傳 false。拆出來以便單元測試
+        internal static bool WaitUntil(Func<bool> released, int timeoutMs, int pollMs)
+        {
+            Stopwatch sw = Stopwatch.StartNew();
+            while (!released())
+            {
+                if (sw.ElapsedMilliseconds >= timeoutMs) return false;
+                Thread.Sleep(pollMs);
+            }
+            return true;
+        }
+
         public static PasteStatus InjectText(string text, string writeMethod)
         {
             if (string.IsNullOrEmpty(text)) return PasteStatus.Success;
 
             byte[] utf16 = Encoding.Unicode.GetBytes(text + "\0");
+
+            // 使用者實體按著的修飾鍵會疊加到模擬的貼上按鍵上（例如還按著 Alt 時 Ctrl+V 變成 Ctrl+Alt+V）。
+            // 組合鍵快捷鍵在按下時就觸發、即時模式的定稿隨時會到，都可能碰上，所以先等放開。
+            // 一定要在動剪貼簿之前等：等待中使用者按的 Ctrl+C／Ctrl+V 才不會和轉寫文字互相蓋掉或重複貼上
+            bool released = WaitUntil(delegate { return !AnyModifierHeld(); }, ModifierWaitMs, 10);
+            // 等待期間前景視窗可能換了，提權判斷放在等待之後
             bool elevated = IsForegroundElevated();
+            bool keepOnClipboard = elevated || !released;
 
             if (!TryOpenClipboardWithRetry())
             {
@@ -320,7 +358,7 @@ namespace AirAsrClient
             List<ClipboardFormatData> backup = null;
             try
             {
-                if (!elevated)
+                if (!keepOnClipboard)
                 {
                     backup = BackupClipboard();
                 }
@@ -340,6 +378,11 @@ namespace AirAsrClient
             {
                 // 高權限視窗：保留轉寫文字於剪貼簿，不還原
                 return PasteStatus.ElevatedFallback;
+            }
+            if (!released)
+            {
+                // 修飾鍵一直沒放開：不送按鍵，文字留在剪貼簿讓使用者自己貼
+                return PasteStatus.ModifiersHeld;
             }
 
             Thread.Sleep(25);

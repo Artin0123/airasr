@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
@@ -40,12 +41,64 @@ namespace AirAsrClient
 
         internal sealed class UpstreamException : Exception
         {
-            public readonly string Detail;
+            public readonly DictError Error;
 
-            public UpstreamException(string message, string detail) : base(message)
+            public UpstreamException(DictError error) : base(error.Message)
             {
-                Detail = detail;
+                Error = error;
             }
+        }
+
+        // 即時轉寫來源檢查，開始聽寫前與即時連線啟動時共用
+        public static bool IsRealtimeSourceReady(CloudSettings settings)
+        {
+            RealtimeSourceConfig rt = (settings != null && settings.sources != null && settings.sources.realtime != null)
+                ? settings.sources.realtime.google
+                : null;
+            return rt != null &&
+                   !string.IsNullOrWhiteSpace(rt.endpoint) &&
+                   !string.IsNullOrWhiteSpace(rt.key) &&
+                   !string.IsNullOrWhiteSpace(rt.model);
+        }
+
+        // 單次轉寫前的設定檢查，聽寫開始前與重送前共用
+        public static bool IsSingleSourceReady(CloudSettings settings, string providerName)
+        {
+            SingleSourceConfig cfg = GetSingleSource(settings, providerName);
+            return cfg != null &&
+                   !string.IsNullOrWhiteSpace(cfg.endpoint) &&
+                   !string.IsNullOrWhiteSpace(cfg.key) &&
+                   !string.IsNullOrWhiteSpace(cfg.model);
+        }
+
+        // 轉寫時的例外對應到膠囊錯誤。HttpClient 逾時與使用者按 Esc 都是 OperationCanceledException（含 TaskCanceledException），
+        // 用 token 是否被取消分辨；按 Esc 時連線已在本機中斷，呼叫端會丟掉這個結果
+        internal static DictError ErrorFromException(Exception ex, bool cancelledByUser, string secret)
+        {
+            UpstreamException upstream = ex as UpstreamException;
+            if (upstream != null) return upstream.Error;
+            if (ex is OperationCanceledException)
+            {
+                return cancelledByUser
+                    ? DictError.Cancelled()
+                    : DictError.Timeout(string.Format("{0} 秒內沒有回應", Net.TimeoutSeconds));
+            }
+            if (ex is HttpRequestException || ex is WebException) return DictError.Network(DescribeException(ex, secret));
+            return DictError.Transcribe(DescribeException(ex, secret));
+        }
+
+        // 例外訊息常只寫「傳送要求時發生錯誤」，真正原因（DNS、連線被拒）在 InnerException
+        internal static string DescribeException(Exception ex, string secret)
+        {
+            StringBuilder sb = new StringBuilder();
+            for (Exception cur = ex; cur != null; cur = cur.InnerException)
+            {
+                string msg = (cur.Message ?? "").Trim();
+                if (msg.Length == 0) continue;
+                if (sb.Length > 0) sb.Append('\n');
+                sb.Append(msg);
+            }
+            return MaskSecret(sb.ToString(), secret);
         }
 
         // 與雲端判斷一致：空值或 "auto" 時不送語言參數
@@ -71,30 +124,26 @@ namespace AirAsrClient
             string providerName,
             byte[] wavBytes,
             bool useVocab,
+            CancellationToken cancel,
             out double elapsedSeconds,
-            out string error,
-            out string errorDetail)
+            out DictError error)
         {
             elapsedSeconds = 0;
             error = null;
-            errorDetail = null;
 
             if (settings == null)
             {
-                error = "尚未同步雲端設定";
+                error = DictError.NotSynced();
                 return "";
             }
 
             string active = (providerName ?? "").Trim().ToLowerInvariant();
-            SingleSourceConfig cfg = GetSingleSource(settings, active);
-            if (cfg == null ||
-                string.IsNullOrWhiteSpace(cfg.endpoint) ||
-                string.IsNullOrWhiteSpace(cfg.key) ||
-                string.IsNullOrWhiteSpace(cfg.model))
+            if (!IsSingleSourceReady(settings, active))
             {
-                error = "尚未設定轉寫來源";
+                error = DictError.NoSource();
                 return "";
             }
+            SingleSourceConfig cfg = GetSingleSource(settings, active);
 
             List<string> vocabTerms = (useVocab && settings.vocab != null)
                 ? ParseVocab(settings.vocab.text)
@@ -106,47 +155,26 @@ namespace AirAsrClient
                 string text;
                 if (active == "groq")
                 {
-                    text = TranscribeMultipart(cfg, wavBytes, vocabTerms, false);
+                    text = TranscribeMultipart(cfg, wavBytes, vocabTerms, false, cancel);
                 }
                 else if (active == "mistral")
                 {
-                    text = TranscribeMultipart(cfg, wavBytes, vocabTerms, true);
+                    text = TranscribeMultipart(cfg, wavBytes, vocabTerms, true, cancel);
                 }
                 else if (active == "google")
                 {
-                    text = TranscribeGoogle(settings.sources.single.google, wavBytes, vocabTerms);
+                    text = TranscribeGoogle(settings.sources.single.google, wavBytes, vocabTerms, cancel);
                 }
                 else
                 {
-                    error = "不支援的轉寫來源：" + active;
+                    error = DictError.Transcribe("不支援的轉寫來源：" + active);
                     text = "";
                 }
                 return text ?? "";
             }
-            catch (UpstreamException ex)
-            {
-                error = ex.Message;
-                errorDetail = ex.Detail;
-                return "";
-            }
-            catch (TaskCanceledException)
-            {
-                error = "連線逾時，請稍後再試";
-                return "";
-            }
-            catch (HttpRequestException)
-            {
-                error = "網路連線失敗";
-                return "";
-            }
-            catch (WebException)
-            {
-                error = "網路連線失敗";
-                return "";
-            }
             catch (Exception ex)
             {
-                error = MaskSecret("轉寫失敗：" + ex.Message, cfg.key);
+                error = ErrorFromException(ex, cancel.IsCancellationRequested, cfg.key);
                 return "";
             }
             finally
@@ -160,7 +188,8 @@ namespace AirAsrClient
             SingleSourceConfig cfg,
             byte[] wavBytes,
             List<string> vocabTerms,
-            bool isMistral)
+            bool isMistral,
+            CancellationToken cancel)
         {
             using (MultipartFormDataContent form = new MultipartFormDataContent())
             {
@@ -194,7 +223,7 @@ namespace AirAsrClient
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.key.Trim());
                     req.Content = form;
 
-                    using (HttpResponseMessage res = Http.SendAsync(req).GetAwaiter().GetResult())
+                    using (HttpResponseMessage res = Http.SendAsync(req, cancel).GetAwaiter().GetResult())
                     {
                         string body = res.Content != null
                             ? res.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -214,7 +243,8 @@ namespace AirAsrClient
         private static string TranscribeGoogle(
             GoogleSingleSourceConfig cfg,
             byte[] wavBytes,
-            List<string> vocabTerms)
+            List<string> vocabTerms,
+            CancellationToken cancel)
         {
             string base64Audio = Convert.ToBase64String(wavBytes);
 
@@ -258,7 +288,7 @@ namespace AirAsrClient
                 req.Headers.TryAddWithoutValidation("x-goog-api-key", cfg.key.Trim());
                 req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
 
-                using (HttpResponseMessage res = Http.SendAsync(req).GetAwaiter().GetResult())
+                using (HttpResponseMessage res = Http.SendAsync(req, cancel).GetAwaiter().GetResult())
                 {
                     string body = res.Content != null
                         ? res.Content.ReadAsStringAsync().GetAwaiter().GetResult()
@@ -274,7 +304,7 @@ namespace AirAsrClient
             }
         }
 
-        public static string PolishText(CloudSettings settings, string text)
+        public static string PolishText(CloudSettings settings, string text, CancellationToken cancel)
         {
             if (settings == null || settings.polish == null || string.IsNullOrWhiteSpace(text))
             {
@@ -312,7 +342,7 @@ namespace AirAsrClient
                     req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", polish.key.Trim());
                     req.Content = new StringContent(jsonBody, Encoding.UTF8, "application/json");
 
-                    using (HttpResponseMessage res = Http.SendAsync(req).GetAwaiter().GetResult())
+                    using (HttpResponseMessage res = Http.SendAsync(req, cancel).GetAwaiter().GetResult())
                     {
                         if (!res.IsSuccessStatusCode)
                         {
@@ -423,19 +453,21 @@ namespace AirAsrClient
             }
         }
 
-        // 膠囊顯示依狀態碼分類的短訊息；log 保留「狀態碼\n上游訊息」，格式與雲端 ensureOkOrThrow 一致
+        // 膠囊顯示依狀態碼分類的固定短句；紀錄保留「狀態碼\n上游訊息」，格式與雲端 ensureOkOrThrow 一致。
+        // 429、408 與 5xx 屬於暫時性失敗，錄音會保留讓使用者重送
         internal static UpstreamException CreateHttpError(HttpStatusCode status, string body, string secret)
         {
             int code = (int)status;
-            string shortMsg;
-            if (code == 401 || code == 403) shortMsg = "金鑰無效或無權限";
-            else if (code == 429) shortMsg = "服務忙碌（429），請稍後再試";
-            else if (code == 400 || code == 413 || code == 422) shortMsg = "請求參數或音訊格式錯誤";
-            else shortMsg = string.Format("上游服務錯誤 ({0})", code);
-
             string upstream = MaskSecret(ExtractUpstreamError(body), secret);
             string detail = upstream.Length > 0 ? code + "\n" + upstream : code.ToString();
-            return new UpstreamException(shortMsg, detail);
+
+            DictError error;
+            if (code == 401 || code == 403) error = DictError.Auth(detail);
+            else if (code == 429) error = DictError.RateLimited(detail);
+            else if (code == 408) error = DictError.Timeout(detail);
+            else if (code >= 500) error = DictError.Server(detail);
+            else error = DictError.Transcribe(detail);
+            return new UpstreamException(error);
         }
 
         // 移植自雲端 src/providers.ts 的 extractUpstreamError

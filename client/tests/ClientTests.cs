@@ -125,10 +125,10 @@ namespace AirAsrClient
             {
                 System.Web.Script.Serialization.JavaScriptSerializer json =
                     new System.Web.Script.Serialization.JavaScriptSerializer();
-                string old = "{\"updatedAt\":123,\"sources\":{\"single\":{" +
-                    "\"groq\":{\"endpoint\":\"e\",\"key\":\"k\",\"model\":\"m\",\"lang\":\"zh\",\"variant\":\"verbatim\"}," +
+                string raw = "{\"updatedAt\":123,\"sources\":{\"single\":{" +
+                    "\"groq\":{\"endpoint\":\"e\",\"key\":\"k\",\"model\":\"m\",\"lang\":\"zh\"}," +
                     "\"google\":{\"endpoint\":\"e\",\"key\":\"k\",\"model\":\"m\",\"lang\":\"auto\",\"variant\":\"smart\"}}}}";
-                CloudSettings s = json.Deserialize<CloudSettings>(old);
+                CloudSettings s = json.Deserialize<CloudSettings>(raw);
                 AssertEqual("zh", s.sources.single.groq.lang, "groq lang");
                 AssertEqual("smart", s.sources.single.google.variant, "google variant");
 
@@ -389,12 +389,122 @@ namespace AirAsrClient
                 string key = "sk-secret-123";
                 Providers.UpstreamException ex = Providers.CreateHttpError(
                     System.Net.HttpStatusCode.BadRequest, "{\"error\":{\"message\":\"bad key " + key + "\"}}", key);
-                AssertEqual("請求參數或音訊格式錯誤", ex.Message, "short message");
-                AssertEqual("400\nbad key ***", ex.Detail, "detail is status + masked upstream message");
+                AssertEqual("轉寫失敗", ex.Error.Message, "short message");
+                AssertEqual("轉寫失敗，詳情見紀錄", ex.Error.CapsuleText, "capsule points to the log");
+                AssertEqual("400\nbad key ***", ex.Error.Detail, "detail is status + masked upstream message");
+                Assert(!ex.Error.Retryable, "400 is not retryable");
 
                 ex = Providers.CreateHttpError((System.Net.HttpStatusCode)503, "", key);
-                AssertEqual("上游服務錯誤 (503)", ex.Message, "server message");
-                AssertEqual("503", ex.Detail, "empty body keeps status only");
+                AssertEqual("服務暫時異常，按快捷鍵重送，點此放棄", ex.Error.CapsuleText, "server message");
+                AssertEqual("503", ex.Error.Detail, "empty body keeps status only");
+                Assert(ex.Error.Retryable, "5xx is retryable");
+
+                ex = Providers.CreateHttpError((System.Net.HttpStatusCode)429, "", key);
+                Assert(ex.Error.Retryable, "429 is retryable");
+                ex = Providers.CreateHttpError(System.Net.HttpStatusCode.Unauthorized, "", key);
+                AssertEqual("金鑰無效或沒有權限", ex.Error.CapsuleText, "auth message has no hint");
+                Assert(!ex.Error.Retryable, "401 is not retryable");
+            });
+
+            Run("Providers.CreateHttpError maps 403 to auth and 408 to a retryable timeout", delegate
+            {
+                Providers.UpstreamException ex = Providers.CreateHttpError(System.Net.HttpStatusCode.Forbidden, "", "k");
+                AssertEqual("金鑰無效或沒有權限", ex.Error.Message, "403");
+                Assert(!ex.Error.Retryable, "403 not retryable");
+                ex = Providers.CreateHttpError(System.Net.HttpStatusCode.RequestTimeout, "", "k");
+                AssertEqual("連線逾時", ex.Error.Message, "408");
+                Assert(ex.Error.Retryable, "408 retryable");
+                ex = Providers.CreateHttpError((System.Net.HttpStatusCode)422, "", "k");
+                AssertEqual("轉寫失敗", ex.Error.Message, "other 4xx");
+            });
+
+            Run("Providers.ErrorFromException tells user cancel from timeout and keeps the inner cause", delegate
+            {
+                System.Threading.Tasks.TaskCanceledException tce = new System.Threading.Tasks.TaskCanceledException();
+                AssertEqual("已取消傳送", Providers.ErrorFromException(tce, true, "k").Message, "Esc");
+                DictError timeout = Providers.ErrorFromException(tce, false, "k");
+                AssertEqual("連線逾時", timeout.Message, "HttpClient timeout");
+                Assert(timeout.Retryable, "timeout retryable");
+
+                Exception net = new System.Net.Http.HttpRequestException("傳送要求時發生錯誤",
+                    new System.Net.WebException("無法解析遠端名稱 key=sk-1"));
+                DictError netErr = Providers.ErrorFromException(net, false, "sk-1");
+                AssertEqual("網路連線失敗", netErr.Message, "network");
+                AssertEqual("傳送要求時發生錯誤\n無法解析遠端名稱 key=***", netErr.Detail, "inner cause kept and secret masked");
+
+                AssertEqual("轉寫失敗", Providers.ErrorFromException(new InvalidOperationException("boom"), false, "k").Message, "other");
+            });
+
+            Run("Providers.TranscribeSingle returns Cancelled without a request when already cancelled", delegate
+            {
+                CloudSettings s = new CloudSettings();
+                s.sources.single.groq.endpoint = "http://127.0.0.1:9/";
+                s.sources.single.groq.key = "k";
+                s.sources.single.groq.model = "m";
+                System.Threading.CancellationTokenSource cts = new System.Threading.CancellationTokenSource();
+                cts.Cancel();
+                double elapsed;
+                DictError err;
+                Providers.TranscribeSingle(s, "groq", AudioCapture.WrapPcmAsWav(new byte[3200]), false, cts.Token, out elapsed, out err);
+                Assert(err != null, "error returned");
+                AssertEqual("已取消傳送", err.Message, "cancelled");
+            });
+
+            Run("Providers.IsRealtimeSourceReady requires endpoint, key and model", delegate
+            {
+                CloudSettings s = new CloudSettings();
+                Assert(!Providers.IsRealtimeSourceReady(null), "null settings");
+                Assert(!Providers.IsRealtimeSourceReady(s), "empty");
+                s.sources.realtime.google.endpoint = "wss://x";
+                s.sources.realtime.google.key = "k";
+                Assert(!Providers.IsRealtimeSourceReady(s), "missing model");
+                s.sources.realtime.google.model = "m";
+                Assert(Providers.IsRealtimeSourceReady(s), "complete");
+            });
+
+            Run("PasteInjector.WaitUntil returns as soon as released and gives up after the timeout", delegate
+            {
+                int calls = 0;
+                Assert(PasteInjector.WaitUntil(delegate { calls++; return calls >= 3; }, 1000, 1), "released on third check");
+                AssertEqual(3, calls, "stops polling once released");
+                System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+                Assert(!PasteInjector.WaitUntil(delegate { return false; }, 50, 5), "never released");
+                Assert(sw.ElapsedMilliseconds >= 50 && sw.ElapsedMilliseconds < 1000, "gave up near the timeout: " + sw.ElapsedMilliseconds);
+            });
+
+            Run("DictError capsule text always fits the fixed-width error capsule", delegate
+            {
+                using (Bitmap bmp = new Bitmap(1, 1))
+                using (Graphics g = Graphics.FromImage(bmp))
+                {
+                    // 用反射找出所有回傳 DictError 的公開工廠，新增種類不用手動登記
+                    int checkedCount = 0;
+                    foreach (System.Reflection.MethodInfo m in typeof(DictError).GetMethods(
+                        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+                    {
+                        if (m.ReturnType != typeof(DictError)) continue;
+                        object[] args = new object[m.GetParameters().Length];
+                        for (int i = 0; i < args.Length; i++) args[i] = "x";
+                        DictError err = (DictError)m.Invoke(null, args);
+                        Assert(CapsuleForm.ErrorTextFits(g, err.CapsuleText), "too wide: " + err.CapsuleText);
+                        checkedCount++;
+                    }
+                    Assert(checkedCount >= 13, "found all factories: " + checkedCount);
+                    Assert(CapsuleForm.ErrorTextFits(g, DictError.KeptCapsuleText), "too wide: " + DictError.KeptCapsuleText);
+                }
+                AssertEqual("", DictError.NoSource().Detail, "no placeholder detail");
+                AssertEqual("", DictError.Transcribe("轉寫失敗").Detail, "detail equal to message is dropped");
+            });
+
+            Run("AudioCapture.RmsToMeterLevel matches the web rmsToMeterPercent", delegate
+            {
+                AssertEqual(0.0, AudioCapture.RmsToMeterLevel(0), "silence");
+                AssertEqual(0.0, AudioCapture.RmsToMeterLevel(0.001), "-60 dB threshold");
+                AssertEqual(0.0, AudioCapture.RmsToMeterLevel(Math.Pow(10, -52 / 20.0)), "-52 dB is empty");
+                AssertEqual(1.0, AudioCapture.RmsToMeterLevel(Math.Pow(10, -10 / 20.0)), "-10 dB is full");
+                AssertEqual(1.0, AudioCapture.RmsToMeterLevel(1.0), "clipped above -10 dB");
+                double speech = AudioCapture.RmsToMeterLevel(Math.Pow(10, -30 / 20.0));
+                Assert(Math.Abs(speech - 22.0 / 42.0) < 1e-9, "-30 dB speech is about half: " + speech);
             });
 
             Run("AudioCapture.WrapPcmAsWav writes valid 44-byte 16kHz mono PCM16 WAV header", delegate
@@ -417,6 +527,7 @@ namespace AirAsrClient
                 List<LogEntry> entries = new List<LogEntry>();
                 LogEntry t1 = new LogEntry();
                 t1.type = "transcript";
+                t1.session = 1;
                 t1.chars = 12;
                 t1.duration = 2.5;
                 entries.Add(t1);
@@ -429,6 +540,7 @@ namespace AirAsrClient
 
                 LogEntry t2 = new LogEntry();
                 t2.type = "transcript";
+                t2.session = 2;
                 t2.chars = 8;
                 t2.duration = 1.5;
                 entries.Add(t2);
@@ -437,6 +549,163 @@ namespace AirAsrClient
                 AssertEqual(2, stats.count, "count");
                 AssertEqual(20, stats.chars, "chars");
                 AssertEqual(4.0, stats.duration, "duration");
+            });
+
+            Run("LogStore.ComputeStats counts a realtime session once", delegate
+            {
+                List<LogEntry> entries = new List<LogEntry>();
+                for (int i = 0; i < 3; i++)
+                {
+                    LogEntry rt = new LogEntry();
+                    rt.type = "transcript";
+                    rt.mode = "realtime";
+                    rt.session = 1000;
+                    rt.chars = 5;
+                    rt.duration = 2.0;
+                    entries.Add(rt);
+                }
+                LogEntry single = new LogEntry();
+                single.type = "transcript";
+                single.mode = "single";
+                single.session = 2000;
+                single.chars = 4;
+                single.duration = 3.0;
+                entries.Add(single);
+
+                LogStats stats = LogStore.ComputeStats(entries);
+                AssertEqual(2, stats.count, "3 sentences of one session + 1 single = 2");
+                AssertEqual(19, stats.chars, "chars");
+                AssertEqual(9.0, stats.duration, "durations are per-sentence increments");
+            });
+
+            Run("LogStore formats durations and stats in Chinese", delegate
+            {
+                AssertEqual("0 秒", LogStore.FormatDuration(0), "zero");
+                AssertEqual("3.2 秒", LogStore.FormatDuration(3.24), "one decimal under a minute");
+                AssertEqual("45 秒", LogStore.FormatDuration(45), "whole seconds");
+                AssertEqual("1 分", LogStore.FormatDuration(59.97), "rounds up to a minute");
+                AssertEqual("3 分 12 秒", LogStore.FormatDuration(192.4), "minutes and seconds");
+                AssertEqual("3 分 5 秒", LogStore.FormatDuration(185), "minutes and seconds");
+                AssertEqual("59 分 59 秒", LogStore.FormatDuration(3599), "just under an hour");
+                AssertEqual("1 小時 2 分", LogStore.FormatDuration(3725), "hours drop seconds");
+                AssertEqual("1 小時", LogStore.FormatDuration(3605), "zero minutes omitted");
+                AssertEqual("2 小時", LogStore.FormatDuration(7170), "59.5 minutes rounds up to the next hour");
+                AssertEqual("30 小時 5 分", LogStore.FormatDuration(108300), "hours never roll over into days");
+
+                LogStats s = new LogStats();
+                AssertEqual("最近 7 天還沒有聽寫紀錄", LogStore.FormatStats(s), "empty");
+                s.count = 12;
+                s.duration = 192;
+                s.chars = 1234;
+                AssertEqual("最近 7 天聽寫 12 次，共 3 分 12 秒、1,234 字", LogStore.FormatStats(s), "sentence");
+            });
+
+            Run("LogStore.FormatEntries formats single, realtime and error entries", delegate
+            {
+                List<LogEntry> entries = new List<LogEntry>();
+
+                LogEntry err = new LogEntry();
+                err.type = "error";
+                err.summary = "尚未設定轉寫來源";
+                err.timestamp = 1;
+                entries.Add(err);
+
+                string[] sentences = { "第一句", "第二句" };
+                for (int i = 0; i < sentences.Length; i++)
+                {
+                    LogEntry rt = new LogEntry();
+                    rt.type = "transcript";
+                    rt.mode = "realtime";
+                    rt.source = "google";
+                    rt.app = "notepad.exe";
+                    rt.session = 500;
+                    rt.duration = 2.5;
+                    rt.detail = sentences[i];
+                    rt.timestamp = 2 + i;
+                    entries.Add(rt);
+                }
+
+                LogEntry single = new LogEntry();
+                single.type = "transcript";
+                single.mode = "single";
+                single.source = "groq";
+                single.duration = 3.2;
+                single.elapsed = 1.1;
+                single.resent = true;
+                single.detail = "你好";
+                single.timestamp = 10;
+                entries.Add(single);
+
+                string text = LogStore.FormatEntries(entries);
+                string[] lines = text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+                AssertEqual(6, lines.Length, "line count: " + text);
+                Assert(lines[0].EndsWith("] 重送單次聽寫 3.2 秒，由 Groq 處理 1.1 秒"), "single header: " + lines[0]);
+                AssertEqual("  你好", lines[1], "single text");
+                Assert(lines[2].EndsWith("] 即時聽寫 5 秒，由 Google 轉寫，貼到 notepad.exe"), "realtime header: " + lines[2]);
+                AssertEqual("  第一句", lines[3], "first sentence in order");
+                AssertEqual("  第二句", lines[4], "second sentence in order");
+                Assert(lines[5].EndsWith("] 尚未設定轉寫來源"), "error header: " + lines[5]);
+                Assert(!text.Contains("[]"), "no empty app brackets");
+            });
+
+            Run("DictationController.IsStalePress drops presses made before the screen changed", delegate
+            {
+                Assert(DictationController.IsStalePress(1000, 1001), "pressed 1 ms before the change");
+                Assert(!DictationController.IsStalePress(1001, 1001), "same tick counts");
+                Assert(!DictationController.IsStalePress(1500, 1001), "pressed after the change");
+                Assert(DictationController.IsStalePress(int.MaxValue - 5, int.MinValue + 5), "before, across tick wraparound");
+                Assert(!DictationController.IsStalePress(int.MinValue + 5, int.MaxValue - 5), "after, across tick wraparound");
+            });
+
+            Run("CapsuleForm.PushLevelFromCenter spreads new levels outward symmetrically", delegate
+            {
+                float[] bars = new float[6];
+                CapsuleForm.PushLevelFromCenter(bars, 0.3f);
+                CapsuleForm.PushLevelFromCenter(bars, 0.6f);
+                CapsuleForm.PushLevelFromCenter(bars, 0.9f);
+                AssertEqual("0.3,0.6,0.9,0.9,0.6,0.3", string.Join(",", Array.ConvertAll(bars, b => b.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))), "newest in the middle, oldest at the edges");
+                CapsuleForm.PushLevelFromCenter(bars, 0.1f);
+                AssertEqual("0.6,0.9,0.1,0.1,0.9,0.6", string.Join(",", Array.ConvertAll(bars, b => b.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))), "oldest drops off both edges");
+            });
+
+            Run("CapsuleForm.ExceedsDragThreshold treats small jitter as a click", delegate
+            {
+                Size drag = new Size(4, 4);
+                Assert(!CapsuleForm.ExceedsDragThreshold(0, 0, drag), "no movement");
+                Assert(!CapsuleForm.ExceedsDragThreshold(4, -4, drag), "within threshold on both axes");
+                Assert(CapsuleForm.ExceedsDragThreshold(5, 0, drag), "beyond horizontally");
+                Assert(CapsuleForm.ExceedsDragThreshold(0, -5, drag), "beyond vertically");
+            });
+
+            Run("LogStore.FormatEntries keeps one realtime session together around an error", delegate
+            {
+                List<LogEntry> entries = new List<LogEntry>();
+                Func<string, long, long, LogEntry> rt = delegate(string text, long session, long ts)
+                {
+                    LogEntry e = new LogEntry();
+                    e.type = "transcript";
+                    e.mode = "realtime";
+                    e.source = "google";
+                    e.session = session;
+                    e.duration = 1;
+                    e.detail = text;
+                    e.timestamp = ts;
+                    return e;
+                };
+                entries.Add(rt("新一", 700, 3));
+                LogEntry err = new LogEntry();
+                err.type = "error";
+                err.summary = "貼上失敗，文字已留在剪貼簿";
+                err.timestamp = 4;
+                entries.Add(err);
+                entries.Add(rt("新二", 700, 5));
+
+                string[] lines = LogStore.FormatEntries(entries).Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
+                AssertEqual(4, lines.Length, "line count: " + string.Join(" | ", lines));
+                Assert(lines[0].EndsWith("] 即時聽寫 2 秒，由 Google 轉寫"), "session header at its newest entry: " + lines[0]);
+                AssertEqual("  新一", lines[1], "first sentence");
+                AssertEqual("  新二", lines[2], "second sentence stays in the same block");
+                Assert(lines[3].EndsWith("] 貼上失敗，文字已留在剪貼簿"), "error after the block: " + lines[3]);
             });
 
             Run("CapsuleForm.TailOf never splits a surrogate pair", delegate

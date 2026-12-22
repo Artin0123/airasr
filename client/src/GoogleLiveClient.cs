@@ -11,7 +11,9 @@ namespace AirAsrClient
 {
     public sealed class GoogleLiveClient : IDisposable
     {
-        private const int MaxQueuedChunks = 50; // ~5 seconds of 100ms chunks
+        // 連線還沒準備好時先排隊的音訊。容量涵蓋整段最長錄音，連線再慢，開頭講的話也不會被丟掉
+        private const int MaxQueuedChunks =
+            (AudioCapture.MaxRecordSeconds * 1000 + AudioCapture.TailMs) / AudioCapture.ChunkMs + 1;
         private const int ConnectTimeoutMs = Net.TimeoutSeconds * 1000;
         private const int FinishTotalWaitMs = 5000;
         private const int FinishSilenceMs = 4000;
@@ -36,6 +38,8 @@ namespace AirAsrClient
         private Thread _sendThread;
 
         private volatile bool _finishing;
+        // 我們自己開始關閉連線之後，接收端因此丟出的例外不是錯誤；在這之前（含按了結束、還在等最後幾句時）的錯誤照常回報
+        private volatile bool _closeInitiated;
         private volatile bool _disposed;
         private volatile bool _generationComplete;
         private volatile bool _serverClosed;
@@ -61,20 +65,12 @@ namespace AirAsrClient
         {
             if (_disposed) return;
 
-            RealtimeSourceConfig rt = (_settings != null &&
-                                       _settings.sources != null &&
-                                       _settings.sources.realtime != null)
-                ? _settings.sources.realtime.google
-                : null;
-
-            if (rt == null ||
-                string.IsNullOrWhiteSpace(rt.endpoint) ||
-                string.IsNullOrWhiteSpace(rt.key) ||
-                string.IsNullOrWhiteSpace(rt.model))
+            if (!Providers.IsRealtimeSourceReady(_settings))
             {
                 RaiseError("尚未設定即時轉寫來源");
                 return;
             }
+            RealtimeSourceConfig rt = _settings.sources.realtime.google;
 
             _recvThread = new Thread(delegate() { RunReceiveLoop(rt); });
             _recvThread.IsBackground = true;
@@ -182,13 +178,14 @@ namespace AirAsrClient
 
                             WebSocketCloseStatus? status = result.CloseStatus;
                             bool normal = status.HasValue && status.Value == WebSocketCloseStatus.NormalClosure;
-                            if (!normal && !_finishing && !_disposed)
+                            if (!normal && !_closeInitiated && !_disposed)
                             {
                                 string reason = Providers.MaskSecret(result.CloseStatusDescription ?? "", _apiKey);
                                 int codeNum = status.HasValue ? (int)status.Value : 0;
+                                // 與單次的格式一致：第一行是關閉代碼，第二行是伺服器給的原因
                                 string errMsg = string.IsNullOrWhiteSpace(reason)
-                                    ? string.Format("即時連線中斷 ({0})", codeNum)
-                                    : string.Format("即時連線中斷 ({0})：{1}", codeNum, reason);
+                                    ? codeNum.ToString()
+                                    : codeNum + "\n" + reason.Trim();
                                 RaiseError(errMsg);
                             }
                             break;
@@ -217,11 +214,11 @@ namespace AirAsrClient
             {
                 _serverClosed = true;
                 _finishSignalEvent.Set();
-                if (!_finishing && !_disposed)
+                if (!_closeInitiated && !_disposed)
                 {
-                    string msg = Providers.MaskSecret(ex.Message ?? "", _apiKey);
+                    string msg = Providers.DescribeException(ex, _apiKey);
                     if (string.IsNullOrWhiteSpace(msg)) msg = "即時連線失敗";
-                    RaiseError("即時連線失敗：" + msg);
+                    RaiseError(msg);
                 }
             }
             finally
@@ -281,10 +278,9 @@ namespace AirAsrClient
             }
             catch (Exception ex)
             {
-                if (!_finishing && !_disposed)
+                if (!_closeInitiated && !_disposed)
                 {
-                    string msg = Providers.MaskSecret(ex.Message ?? "", _apiKey);
-                    RaiseError("即時音訊傳送失敗：" + msg);
+                    RaiseError("音訊傳送失敗\n" + Providers.DescribeException(ex, _apiKey));
                 }
             }
             finally
@@ -448,6 +444,7 @@ namespace AirAsrClient
 
         private void TryCloseSocketGracefully()
         {
+            _closeInitiated = true;
             try
             {
                 if (_ws.State == WebSocketState.Open || _ws.State == WebSocketState.CloseReceived)
@@ -470,6 +467,7 @@ namespace AirAsrClient
             if (_disposed) return;
             _disposed = true;
             _finishing = true;
+            _closeInitiated = true;
 
             try { _cts.Cancel(); } catch { }
             try { _sendSignal.Set(); } catch { }
