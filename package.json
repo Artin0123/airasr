@@ -14,7 +14,7 @@
     "kv:import": "wrangler kv key put --binding=SETTINGS_KV settings --path=settings-backup.json --remote"
   },
   "dependencies": {
-    "hono": "^5.0.4",
+    "hono": "^5.0.5",
     "preact": "^11.3.0",
     "zod": "^4.6.7"
   },
@@ -24,6 +24,6 @@
     "@types/node": "^26.6.12",
     "esbuild": "^0.28.2",
     "typescript": "^7.1.2",
-    "wrangler": "^4.176.0"
+    "wrangler": "^4.176.2"
   }
 }
