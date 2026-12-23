@@ -640,6 +640,50 @@ namespace AirAsrClient
                 }
                 Assert(worst <= 3, "largest channel difference in the top capsule: " + worst);
             });
+            Run("GoogleLiveClient finish rules: only generationComplete after the end counts, pre-end candidate until new speech", delegate
+            {
+                System.Web.Script.Serialization.JavaScriptSerializer js = Net.CreateSerializer();
+                const string final = "{\"serverContent\":{\"inputTranscription\":{\"text\":\"第一句\"}}}";
+                const string complete = "{\"serverContent\":{\"generationComplete\":true}}";
+                byte[] voiced = new byte[3200];
+                voiced[100] = 0x00; voiced[101] = 0x10; // 4096，遠高於 -60 dBFS
+                byte[] silent = new byte[3200];
+
+                using (GoogleLiveClient c = new GoogleLiveClient(new CloudSettings(), false))
+                {
+                    // 錄音中途完成的語音回合：不算完成，但同一回合有定稿就是候選完成
+                    c.HandleServerMessage(js, final);
+                    c.HandleServerMessage(js, complete);
+                    Assert(!c.CompleteAfterEnd, "pre-end completion is not the end");
+                    Assert(c.CandidateComplete, "final + completion before the end is a candidate");
+                    c.SendAudioChunk(silent, AudioCapture.IsVoiced(silent));
+                    Assert(c.CandidateComplete, "silence keeps the candidate");
+                    c.SendAudioChunk(voiced, AudioCapture.IsVoiced(voiced));
+                    Assert(!c.CandidateComplete, "new speech cancels the candidate");
+
+                    // 沒有定稿的回合（純靜音）不算候選
+                    c.HandleServerMessage(js, complete);
+                    Assert(!c.CandidateComplete, "completion without a final is not a candidate");
+
+                    // 結束訊號之後的 generationComplete 才是完成
+                    c.MarkEndSent();
+                    c.HandleServerMessage(js, complete);
+                    Assert(c.CompleteAfterEnd, "completion after the end");
+                }
+            });
+
+            Run("AudioCapture.IsVoiced uses the peak against -60 dBFS", delegate
+            {
+                byte[] pcm = new byte[320];
+                Assert(!AudioCapture.IsVoiced(pcm), "all zero");
+                pcm[10] = 32; pcm[11] = 0;                  // 32 / 32768 ≈ -60.2 dBFS
+                Assert(!AudioCapture.IsVoiced(pcm), "just below");
+                pcm[10] = 33;                               // ≈ -59.9 dBFS
+                Assert(AudioCapture.IsVoiced(pcm), "just above");
+                pcm[10] = unchecked((byte)-33); pcm[11] = 0xFF; // -33
+                Assert(AudioCapture.IsVoiced(pcm), "negative sample");
+            });
+
             Run("Providers.NormalizeSingleSource falls back to the first source", delegate
             {
                 AssertEqual("mistral", Providers.NormalizeSingleSource(" Mistral "), "case and spaces");

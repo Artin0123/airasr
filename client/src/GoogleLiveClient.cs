@@ -15,8 +15,12 @@ namespace AirAsrClient
         private const int MaxQueuedChunks =
             (AudioCapture.MaxRecordSeconds * 1000 + AudioCapture.TailMs) / AudioCapture.ChunkMs + 1;
         private const int ConnectTimeoutMs = Net.TimeoutSeconds * 1000;
+        // 送出結束訊號後等完成訊號的上限。實測最壞情況（音訊一次灌完）定稿約在結束訊號後 3 秒才到
         private const int FinishTotalWaitMs = 5000;
+        // 收過文字、之後一直沒有新訊息時視為完成的等待（沒有其他完成訊號時的退路，與 zenasr 相同）
         private const int FinishSilenceMs = 4000;
+        // 送出排隊音訊與結束訊號的上限（60 秒錄音一次送完也遠低於這個時間）
+        private const int SendDrainMs = 5000;
 
         public event Action<string> OnInterimText;
         public event Action<string> OnFinalText;
@@ -41,7 +45,15 @@ namespace AirAsrClient
         // 我們自己開始關閉連線之後，接收端因此丟出的例外不是錯誤；在這之前（含按了結束、還在等最後幾句時）的錯誤照常回報
         private volatile bool _closeInitiated;
         private volatile bool _disposed;
-        private volatile bool _generationComplete;
+        // Gemini Live 沒有「全部完成」事件，結束訊號之後連線也不會自己關閉。完成的判斷照 zenasr 實測過的規則：
+        // - 結束訊號之後收到的 generationComplete 才算完成；之前的屬於錄音中途的語音回合，後面可能還有定稿要來
+        // - 候選完成：結束前同一回合已收到定稿與 generationComplete，之後沒有再送出有聲的音訊，按結束時就不用再等
+        // - 收過文字、自按結束或最後一則訊息起 FinishSilenceMs 沒有新訊息
+        private readonly object _turnLock = new object();
+        private volatile bool _endSent;
+        private volatile bool _completeAfterEnd;
+        private bool _pendingFinal;   // 收過、還沒被 generationComplete 認領的定稿
+        private bool _candidate;      // 候選完成
         private volatile bool _serverClosed;
         private volatile bool _receivedAnyTranscript;
         private int _errorRaised;
@@ -81,11 +93,16 @@ namespace AirAsrClient
             _sendThread.Start();
         }
 
-        public void SendAudioChunk(byte[] pcmChunk)
+        // voiced：這一段有聲音（AudioCapture.IsVoiced）。送出有聲的音訊會作廢候選完成：後面可能還有新的一句要轉寫
+        public void SendAudioChunk(byte[] pcmChunk, bool voiced)
         {
             if (_disposed || _finishing || pcmChunk == null || pcmChunk.Length == 0)
             {
                 return;
+            }
+            if (voiced)
+            {
+                lock (_turnLock) _candidate = false;
             }
 
             byte[] copy = new byte[pcmChunk.Length];
@@ -101,7 +118,8 @@ namespace AirAsrClient
             try { _sendSignal.Set(); } catch { }
         }
 
-        public void FinishAndWait()
+        // spoke：這次有講話（錄音的最大音量達到說話門檻）。整段都沒講話時不用等任何結果，送完結束訊號就關閉
+        public void FinishAndWait(bool spoke)
         {
             if (_disposed) return;
 
@@ -109,18 +127,32 @@ namespace AirAsrClient
             Interlocked.Exchange(ref _finishStartedTicks, DateTime.UtcNow.Ticks);
             try { _sendSignal.Set(); } catch { }
 
-            if (_setupReadyEvent.IsSet)
+            if (!spoke && !_receivedAnyTranscript)
             {
-                _sendDoneEvent.Wait(1500);
+                if (_setupReadyEvent.IsSet) _sendDoneEvent.Wait(SendDrainMs);
+                TryCloseSocketGracefully();
+                return;
             }
-            else if (!_setupReadyEvent.Wait(500))
+
+            // 有講話但連線還沒就緒（例如網路慢、一開始就講完按結束）：排隊的音訊要等連上才送得出去，等到連線逾時為止
+            if (!WaitUntilSetupOrClosed(ConnectTimeoutMs) || !_sendDoneEvent.Wait(SendDrainMs))
             {
                 TryCloseSocketGracefully();
                 return;
             }
 
+            lock (_turnLock)
+            {
+                if (_candidate)
+                {
+                    // 最後一句在按結束前就已經定稿，之後沒有再講話：不用等
+                    TryCloseSocketGracefully();
+                    return;
+                }
+            }
+
             DateTime deadline = DateTime.UtcNow.AddMilliseconds(FinishTotalWaitMs);
-            while (!_disposed && !_generationComplete && !_serverClosed)
+            while (!_disposed && !_completeAfterEnd && !_serverClosed)
             {
                 DateTime now = DateTime.UtcNow;
                 if (now >= deadline)
@@ -144,6 +176,16 @@ namespace AirAsrClient
             }
 
             TryCloseSocketGracefully();
+        }
+
+        private bool WaitUntilSetupOrClosed(int timeoutMs)
+        {
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (!_disposed && !_serverClosed && DateTime.UtcNow < deadline)
+            {
+                if (_setupReadyEvent.Wait(100)) return true;
+            }
+            return _setupReadyEvent.IsSet;
         }
 
         private void RunReceiveLoop(RealtimeSourceConfig rt)
@@ -233,17 +275,10 @@ namespace AirAsrClient
         {
             try
             {
+                // 連線就緒前音訊都在排隊；按了結束也照樣等，要不要放棄由 FinishAndWait 決定（它會關閉連線）
                 while (!_disposed && !_serverClosed && !_setupReadyEvent.IsSet)
                 {
-                    if (_finishing && !_setupReadyEvent.IsSet)
-                    {
-                        // Give setup a short window before aborting
-                        if (!_setupReadyEvent.Wait(500)) return;
-                    }
-                    else
-                    {
-                        _setupReadyEvent.Wait(100);
-                    }
+                    _setupReadyEvent.Wait(100);
                 }
 
                 JavaScriptSerializer serializer = Net.CreateSerializer();
@@ -265,6 +300,7 @@ namespace AirAsrClient
                     {
                         if (_ws.State == WebSocketState.Open)
                         {
+                            MarkEndSent();
                             SendTextFrame("{\"realtimeInput\":{\"audioStreamEnd\":true}}");
                         }
                         break;
@@ -289,7 +325,7 @@ namespace AirAsrClient
             }
         }
 
-        private void HandleServerMessage(JavaScriptSerializer serializer, string json)
+        internal void HandleServerMessage(JavaScriptSerializer serializer, string json)
         {
             if (string.IsNullOrWhiteSpace(json)) return;
             Interlocked.Exchange(ref _lastMessageTicks, DateTime.UtcNow.Ticks);
@@ -305,24 +341,12 @@ namespace AirAsrClient
                     try { _sendSignal.Set(); } catch { }
                 }
 
-                if (IsTrueField(root, "generationComplete"))
-                {
-                    _generationComplete = true;
-                    _finishSignalEvent.Set();
-                }
-
                 object serverContentObj;
                 if (root.TryGetValue("serverContent", out serverContentObj))
                 {
                     Dictionary<string, object> sc = serverContentObj as Dictionary<string, object>;
                     if (sc != null)
                     {
-                        if (IsTrueField(sc, "generationComplete"))
-                        {
-                            _generationComplete = true;
-                            _finishSignalEvent.Set();
-                        }
-
                         string interim = ExtractNestedText(sc, "interimInputTranscription");
                         if (!string.IsNullOrEmpty(interim))
                         {
@@ -335,15 +359,52 @@ namespace AirAsrClient
                         if (!string.IsNullOrEmpty(finalText))
                         {
                             _receivedAnyTranscript = true;
+                            lock (_turnLock) _pendingFinal = true;
                             Action<string> h = OnFinalText;
                             if (h != null) h(finalText);
                         }
+
+                        if (IsTrueField(sc, "generationComplete")) OnGenerationComplete();
                     }
                 }
             }
             catch
             {
             }
+        }
+
+        // 在送出結束訊號之前呼叫：之後收到的 generationComplete 才算完成
+        internal void MarkEndSent()
+        {
+            lock (_turnLock) _endSent = true;
+        }
+
+        internal bool CandidateComplete
+        {
+            get { lock (_turnLock) return _candidate; }
+        }
+
+        internal bool CompleteAfterEnd
+        {
+            get { return _completeAfterEnd; }
+        }
+
+        private void OnGenerationComplete()
+        {
+            lock (_turnLock)
+            {
+                if (_endSent)
+                {
+                    _completeAfterEnd = true;
+                }
+                else if (_pendingFinal)
+                {
+                    // 錄音中途的語音回合完成，同一回合有定稿才算候選完成；沒有定稿的（例如純靜音的回合）不算
+                    _candidate = true;
+                }
+                _pendingFinal = false;
+            }
+            _finishSignalEvent.Set();
         }
 
         private string BuildSetupJson(RealtimeSourceConfig rt)

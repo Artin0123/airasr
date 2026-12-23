@@ -256,6 +256,22 @@ namespace AirAsrClient
 
         // 音量條高度比例，移植自網頁版 frontend/audio-wav.ts 的 rmsToMeterPercent：
         // 以分貝（對數）計算，-52 dB 到 -10 dB 對應 0 到 1，一般講話（約 -30 dB）大約在一半
+        // 說話門檻：最大音量（peak）-60 dBFS。實測說話約 -19 ～ -30 dBFS、安靜時遠低於 -60（與 zenasr 相同）
+        internal const double SpeechPeakDbFs = -60.0;
+        private static readonly int SpeechPeakSample = (int)Math.Ceiling(32768.0 * Math.Pow(10, SpeechPeakDbFs / 20.0));
+
+        // 這一段 PCM16 有沒有聲音：用最大值，不用平均，短促的字音不會被平均掉
+        internal static bool IsVoiced(byte[] pcm)
+        {
+            if (pcm == null) return false;
+            for (int i = 0; i + 1 < pcm.Length; i += 2)
+            {
+                int s = (short)(pcm[i] | (pcm[i + 1] << 8));
+                if (s >= SpeechPeakSample || -s >= SpeechPeakSample) return true;
+            }
+            return false;
+        }
+
         public static double RmsToMeterLevel(double rms)
         {
             if (double.IsNaN(rms) || double.IsInfinity(rms) || rms <= 0.001) return 0;

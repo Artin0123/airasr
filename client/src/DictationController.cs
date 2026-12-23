@@ -295,7 +295,7 @@ namespace AirAsrClient
             GoogleLiveClient live = _liveClient;
             if (state == State.ListeningRealtime && live != null)
             {
-                live.SendAudioChunk(pcmChunk);
+                live.SendAudioChunk(pcmChunk, AudioCapture.IsVoiced(pcmChunk));
             }
         }
 
@@ -426,7 +426,7 @@ namespace AirAsrClient
 
         private static bool HasSpeech(double duration, double peakDb)
         {
-            return duration >= 1.0 && peakDb >= -60.0;
+            return duration >= 1.0 && peakDb >= AudioCapture.SpeechPeakDbFs;
         }
 
         private void FinishSingleDictation()
@@ -663,7 +663,8 @@ namespace AirAsrClient
             double peakDb = -120.0;
             if (_capture != null) _capture.Stop(out duration, out peakDb);
             CleanupCapture();
-            bool spoke = HasSpeech(duration, peakDb);
+            // 只看音量不看長度：即時模式很短的一句也要等結果
+            bool spoke = peakDb >= AudioCapture.SpeechPeakDbFs;
             // 收尾等最後幾句定稿：上方計時格改成「處理中」，下方預覽照常更新
             _capsule.ShowProcessing();
 
@@ -677,7 +678,7 @@ namespace AirAsrClient
             {
                 if (client != null)
                 {
-                    client.FinishAndWait();
+                    client.FinishAndWait(spoke);
                     client.Dispose();
                 }
                 _uiDispatcher.BeginInvoke((Action)delegate
