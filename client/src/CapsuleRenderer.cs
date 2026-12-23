@@ -147,6 +147,13 @@ namespace AirAsrClient
         // radial-gradient(92% 58% at 50% 8%, a.605 0%, a.254 35%, a.097 68%, 0 100%),
         // radial-gradient(76% 38% at 50% 96%, a.121 0%, 0 80%)
         // 內凹區的光場往 (dx, dy) 錯位
+        // 底部回光相對於 CSS 的強度：CSS 原值在深色底上幾乎看不出來，加倍後「上亮、下微亮」才看得到。
+        // 回光只在底部十來列，不會碰到上方計時膠囊與預覽框的接合處
+        private const float BottomGlowAlpha = 2f;
+        // 即時模式預覽框的底部回光往上多延伸一點（預覽框比單獨膠囊寬，原高度在大片平的底色上不明顯）；
+        // 最高到離頂邊約 61 邏輯 px，仍在計時膠囊（48）以下
+        private const float PreviewGlowHeight = 1.6f;
+
         private static int[] RenderHighlight(int w, int h, RectangleF topBox, RectangleF bottomBox, float dx, float dy)
         {
             topBox.Offset(dx, dy);
@@ -160,9 +167,11 @@ namespace AirAsrClient
                     FillRadial(g, topBox, 0.92f, 0.58f, 0.5f, 0.08f,
                         new float[] { 0f, 0.35f, 0.68f, 1f },
                         new float[] { 0.605f, 0.254f, 0.097f, 0f });
-                    FillRadial(g, bottomBox, 0.76f, 0.38f, 0.5f, 0.96f,
+                    // 底部回光；即時模式的預覽框（底部框與頂部框不同）高度另外加大
+                    float glowHeight = bottomBox != topBox ? PreviewGlowHeight : 1f;
+                    FillRadial(g, bottomBox, 0.76f, 0.38f * glowHeight, 0.5f, 0.96f,
                         new float[] { 0f, 0.8f, 1f },
-                        new float[] { 0.121f, 0f, 0f });
+                        new float[] { 0.121f * BottomGlowAlpha, 0f, 0f });
                 }
                 return ReadPixels(bmp);
             }
@@ -182,6 +191,7 @@ namespace AirAsrClient
                 using (PathGradientBrush brush = new PathGradientBrush(p))
                 {
                     brush.CenterPoint = new PointF(cx, cy);
+                    SmoothFadeOut(ref stops, ref alphas);
                     int k = stops.Length;
                     ColorBlend cb = new ColorBlend(k);
                     // ColorBlend 的 0 是外緣、1 是中心，與 CSS 色標方向相反
@@ -198,6 +208,44 @@ namespace AirAsrClient
             }
         }
 
+        // CSS 的色標之間是直線，降到 0 的那一段在外緣會突然從「一路變暗」變成「完全不變」，眼睛會看成一條線
+        // （即時模式融合外形的中間是一大片平的底色，上方反光的下緣就成了一道弧線）。
+        // 把降到 0 的那一段換成三次曲線：起點斜率接上前一段、終點斜率 0，平順地淡出；其餘色標不變
+        internal static void SmoothFadeOut(ref float[] stops, ref float[] alphas)
+        {
+            int n = stops.Length;
+            int last = -1;
+            for (int i = 1; i < n; i++)
+            {
+                if (alphas[i] <= 0f && alphas[i - 1] > 0f) { last = i; break; }
+            }
+            if (last < 0) return;
+
+            float s0 = stops[last - 1], s1 = stops[last];
+            float a0 = alphas[last - 1];
+            float len = s1 - s0;
+            if (len <= 0f) return;
+            // 起點斜率：有前一段就接前一段，否則用這一段本來的直線斜率
+            float slope = last >= 2
+                ? (alphas[last - 1] - alphas[last - 2]) / Math.Max(1e-6f, stops[last - 1] - stops[last - 2])
+                : -a0 / len;
+            float m0 = slope * len;
+
+            const int samples = 8;
+            System.Collections.Generic.List<float> st = new System.Collections.Generic.List<float>();
+            System.Collections.Generic.List<float> al = new System.Collections.Generic.List<float>();
+            for (int i = 0; i < last; i++) { st.Add(stops[i]); al.Add(alphas[i]); }
+            for (int j = 1; j < samples; j++)
+            {
+                float u = j / (float)samples;
+                float h = (2 * u * u * u - 3 * u * u + 1) * a0 + (u * u * u - 2 * u * u + u) * m0;
+                st.Add(s0 + len * u);
+                al.Add(Math.Max(0f, h));
+            }
+            for (int i = last; i < n; i++) { st.Add(stops[i]); al.Add(alphas[i]); }
+            stops = st.ToArray();
+            alphas = al.ToArray();
+        }
         private static float[] RenderMask(int w, int h, GraphicsPath path, float dx, float dy)
         {
             int[] px;

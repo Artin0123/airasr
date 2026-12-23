@@ -53,7 +53,7 @@ client/                         # WinForms 本地客戶端（csc.exe / .NET Fram
   tests/
     ClientTests.cs              # 桌面端單元測試（x64 INPUT 大小、詞彙、遮罩、上游錯誤擷取與對應、取消／逾時、設定格式、快捷鍵與過時按鍵、貼上等待、WAV、音量比例、膠囊文字寬度與點擊判斷、紀錄格式與統計）
   src/
-    Program.cs                  # 入口、單實例 Mutex、Per-Monitor DPI、工作列視窗管理
+    Program.cs                  # 入口、單實例 Mutex（每個資料夾一個，不同資料夾的可同時執行）、Per-Monitor DPI、工作列視窗管理
     Models.cs                   # 本機設定、雲端設定快照、紀錄項目模型
     LocalStore.cs               # 本機設定（local_config.json）與雲端快取（cloud_cache.json）
     CloudClient.cs              # GET /api/settings 同步雲端設定

@@ -684,6 +684,14 @@ namespace AirAsrClient
                 Assert(AudioCapture.IsVoiced(pcm), "negative sample");
             });
 
+            Run("LocalStore.InstanceMutexName is one lock per folder", delegate
+            {
+                string a = LocalStore.InstanceMutexName(@"C:\Tools\airasr\");
+                AssertEqual(a, LocalStore.InstanceMutexName(@"c:\tools\AIRASR"), "same folder, any case or trailing slash");
+                Assert(a != LocalStore.InstanceMutexName(@"C:\dev\airasr\client\dist"), "other folder gets another lock");
+                Assert(a.StartsWith("Local\\") && a.IndexOf('\\', 6) < 0, "no backslash after the namespace: " + a);
+            });
+
             Run("Providers.NormalizeSingleSource falls back to the first source", delegate
             {
                 AssertEqual("mistral", Providers.NormalizeSingleSource(" Mistral "), "case and spaces");

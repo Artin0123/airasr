@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -13,6 +14,18 @@ namespace AirAsrClient
         public static string DataDir
         {
             get { return AppDomain.CurrentDomain.BaseDirectory; }
+        }
+
+        // 同一個資料夾只能開一個（設定檔與紀錄檔放在執行檔旁邊，兩個同時寫會互相蓋掉）；不同資料夾的可以同時開，
+        // 例如安裝好的版本與開發中的版本。鎖的名稱不能有反斜線，所以用資料夾路徑的雜湊
+        public static string InstanceMutexName(string dataDir)
+        {
+            string dir = Path.GetFullPath(dataDir).TrimEnd('\\', '/').ToLowerInvariant();
+            using (SHA1 sha = SHA1.Create())
+            {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(dir));
+                return "Local\\AirAsrClient-" + BitConverter.ToString(hash, 0, 8).Replace("-", "");
+            }
         }
 
         private static string ConfigPath

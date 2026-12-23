@@ -14,10 +14,11 @@ namespace AirAsrClient
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
         [STAThread]
+
         private static void Main()
         {
             bool createdNew;
-            using (Mutex mutex = new Mutex(true, "Local\\AirAsrClientSingleInstance", out createdNew))
+            using (Mutex mutex = new Mutex(true, LocalStore.InstanceMutexName(LocalStore.DataDir), out createdNew))
             {
                 if (!createdNew)
                 {

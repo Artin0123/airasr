@@ -490,9 +490,9 @@ namespace AirAsrClient
             int pad = (int)Math.Round(CapsuleRenderer.ShadowPad * scale);
             int totalW = w + 2 * pad;
             int totalH = h + 2 * pad;
-            // 視窗 = 計時膠囊位置 − 本體內的偏移 − 陰影邊距
-            Location = new Point(_anchor.X - (int)Math.Round(tabOffsetX * scale) - pad, _anchor.Y - pad);
-            Size = new Size(totalW, totalH);
+            // 視窗 = 計時膠囊位置 − 本體內的偏移 − 陰影邊距。位置、大小、內容交給 UpdateLayeredWindow 一次換掉：
+            // 先設 Location 再畫的話，版型變寬（例如即時模式接上預覽）時舊畫面會先往左移一下才換成新的，看起來會閃
+            Point origin = new Point(_anchor.X - (int)Math.Round(tabOffsetX * scale) - pad, _anchor.Y - pad);
 
             string layout = hasError ? "error" : (realtimeLayout ? "realtime" : "single");
             Bitmap bg = GetBackground(layout, w, h, pad, scale);
@@ -519,7 +519,7 @@ namespace AirAsrClient
                     DrawTimerAndBars(g, pad, pad, w, pad + h / 2f, scale);
                 }
 
-                ApplyBitmap(bmp);
+                ApplyBitmap(bmp, origin);
             }
         }
 
@@ -751,7 +751,7 @@ namespace AirAsrClient
             return path;
         }
 
-        private void ApplyBitmap(Bitmap bmp)
+        private void ApplyBitmap(Bitmap bmp, Point origin)
         {
             IntPtr screenDc = GetDC(IntPtr.Zero);
             IntPtr memDc = CreateCompatibleDC(screenDc);
@@ -768,8 +768,8 @@ namespace AirAsrClient
                 size.cy = bmp.Height;
 
                 POINT topPos = new POINT();
-                topPos.X = Left;
-                topPos.Y = Top;
+                topPos.X = origin.X;
+                topPos.Y = origin.Y;
 
                 POINT srcPos = new POINT();
                 srcPos.X = 0;
