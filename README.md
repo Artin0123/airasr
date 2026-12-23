@@ -7,7 +7,7 @@
 ## 核心特色
 
 - **雙端整合架構**：雲端採用 Cloudflare Pages Advanced Mode（Hono + Preact + Zod + Workers KV），桌面端採用 Windows 內建 `csc.exe` 編譯的單一執行檔 `airasr-client.exe`，零外部 SDK 或執行期相依。
-- **多供應商轉寫與即時串流**：單次轉寫支援 `groq`、`google`、`mistral`；桌面端另支援 `google` Gemini Live WSS 即時串流聽寫，收到句級定稿即時逐段貼上，若連線尚未就緒前失敗則自動切回單次轉寫不中斷錄音。
+- **多供應商轉寫與即時串流**：單次轉寫支援 `groq`、`google`、`mistral`；桌面端另支援 `google` Gemini Live WSS 即時串流聽寫，收到句級定稿即時逐段貼上。
 - **GDI+ 懸浮膠囊與全域快捷鍵**：桌面端內建可拖曳、記憶座標、支援 Per-Monitor DPI 的懸浮膠囊（單次 `150×48`、即時 `360×82`、錯誤提示 `300×48`），搭配 Raw Input 全域切換快捷鍵（預設 `Right Ctrl`，嚴格區分左右鍵、固定 60 秒上限、`Esc` 取消）。
 - **智慧貼上與容錯機制**：提供 `Ctrl+V`、`Ctrl+Shift+V`、`Shift+Insert` 三種寫入方式，貼上前自動偵測提權視窗（UIPI）並備份還原原剪貼簿；開啟 Windows 剪貼簿歷程記錄時轉寫文字與一般複製相同留在剪貼簿（貼錯地方可直接再貼），未開啟時貼完還原原剪貼簿；單次傳送失敗或取消亦將錄音保留於記憶體以支援一鍵重送。
 - **瀏覽器端大檔靜音切塊**：網頁端對 `<= 12 MB` 常見格式（`.mp3` / `.wav` / `.m4a` / `.ogg` / `.flac`）直接原檔透傳；超過 12 MB 時由瀏覽器 Web Audio API 解碼為 16 kHz mono WAV，依每段 6 分鐘三段靜音窗自動找點切塊並即時追加結果。

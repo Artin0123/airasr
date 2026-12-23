@@ -87,7 +87,6 @@ namespace AirAsrClient
         private string _realtimeCloseError; // 結束等待期間收到的錯誤，等收尾時一併處理
         private string _pendingInterim = ""; // 目前這一句還沒定稿的預覽文字
         private string _realtimeText = "";  // 這次已經輸出的全文，整次結束時留一份給剪貼簿歷程記錄
-        private Recording _closing;         // 收尾中、可能要改用單次的整段錄音
         private GoogleLiveClient _closingClient; // 收尾中的連線，按 Esc 時直接中斷
 
         // 單次送出與重送
@@ -474,7 +473,7 @@ namespace AirAsrClient
             RunSingleTranscription(rec, true);
         }
 
-        // 從等待重送或即時收尾轉成單次送出：換成單次版型並顯示「處理中」
+        // 從等待重送轉成單次送出：換成單次版型並顯示「處理中」
         private void ShowSingleProcessing()
         {
             _capsule.ShowListening(false, _config.capsuleRelX, _config.capsuleRelY);
@@ -583,7 +582,7 @@ namespace AirAsrClient
                 {
                     if (sessionId != _sessionId) return;
 
-                    // 已經按了結束：錄音還在收尾的執行緒手上，交給收尾一起判斷要不要改用單次
+                    // 已經按了結束：交給收尾一起處理
                     if (_state == State.ClosingRealtime)
                     {
                         _realtimeCloseError = err;
@@ -591,18 +590,7 @@ namespace AirAsrClient
                     }
                     if (_state != State.ListeningRealtime || _liveClient != client) return;
 
-                    // 連預覽都還沒收到就斷線：繼續錄音，這次改用單次轉寫，講完照常按快捷鍵結束
-                    bool received = _realtimeGotText || !string.IsNullOrWhiteSpace(_pendingInterim);
-                    if (!received && SingleSourceReady())
-                    {
-                        CleanupLive();
-                        _state = State.ListeningSingle;
-                        _capsule.ShowListening(false, _config.capsuleRelX, _config.capsuleRelY);
-                        AppendInfo("即時連線失敗，這次改用單次轉寫", err, _targetApp);
-                        return;
-                    }
-
-                    // 已經收到東西：斷線當下的預覽文字直接貼上，然後結束
+                    // 斷線：停止錄音，當下的預覽文字照樣貼上，顯示即時連線的錯誤
                     FlushPendingInterim();
                     KeepRealtimeText();
                     _maxTimer.Stop();
@@ -672,8 +660,9 @@ namespace AirAsrClient
 
             double duration = 0;
             double peakDb = -120.0;
-            byte[] pcm = _capture != null ? _capture.Stop(out duration, out peakDb) : new byte[0];
+            if (_capture != null) _capture.Stop(out duration, out peakDb);
             CleanupCapture();
+            bool spoke = HasSpeech(duration, peakDb);
             // 收尾等最後幾句定稿：上方計時格改成「處理中」，下方預覽照常更新
             _capsule.ShowProcessing();
 
@@ -682,11 +671,6 @@ namespace AirAsrClient
             _closingClient = client;
             int sessionId = _sessionId;
 
-            // 收尾期間若一句都沒收到，這段錄音是唯一的備份：收尾結束時可能改用單次，收尾中按 Esc 也能留著重送
-            Recording closing = HasSpeech(duration, peakDb)
-                ? Recording.FromPcm(pcm, duration, ResolveSingleSource())
-                : null;
-            _closing = closing;
 
             Thread t = new Thread(delegate()
             {
@@ -698,38 +682,19 @@ namespace AirAsrClient
                 _uiDispatcher.BeginInvoke((Action)delegate
                 {
                     if (sessionId != _sessionId || _state != State.ClosingRealtime || _disposed) return;
-                    _closing = null;
                     _closingClient = null;
                     MarkSettled();
                     // 收尾結束還有沒等到定稿的預覽（收尾逾時或斷線）：照樣貼上
                     FlushPendingInterim();
                     KeepRealtimeText();
 
-                    // 有講話卻一句結果都沒收到（例如還沒連上就按了結束，或收尾時斷線）：
-                    // 整段錄音改用單次轉寫，不讓這段話靜靜消失
-                    if (!_realtimeGotText && closing != null)
-                    {
-                        string reason = string.IsNullOrEmpty(_realtimeCloseError)
-                            ? "結束時還沒有收到任何即時轉寫結果"
-                            : _realtimeCloseError;
-                        if (SingleSourceReady())
-                        {
-                            AppendInfo("即時模式沒有收到結果，這次改用單次轉寫", reason, _targetApp);
-                            _state = State.ProcessingSingle;
-                            ShowSingleProcessing();
-                            RunSingleTranscription(closing, false);
-                            return;
-                        }
-                        _state = State.Idle;
-                        ShowError(DictError.Realtime(reason), _targetApp);
-                        return;
-                    }
-
                     _state = State.Idle;
-                    if (!string.IsNullOrEmpty(_realtimeCloseError))
+                    // 收尾時斷線（最後一段可能沒收到），或有講話卻一句結果都沒收到：顯示即時連線的錯誤
+                    string error = _realtimeCloseError;
+                    if (string.IsNullOrEmpty(error) && !_realtimeGotText && spoke) error = "結束時還沒有收到任何即時轉寫結果";
+                    if (!string.IsNullOrEmpty(error))
                     {
-                        // 已經輸出過文字，但收尾時斷線：最後一段可能沒收到，讓使用者知道
-                        ShowError(DictError.Realtime(_realtimeCloseError), _targetApp);
+                        ShowError(DictError.Realtime(error), _targetApp);
                         return;
                     }
                     HideOrShowDeferred();
@@ -757,7 +722,7 @@ namespace AirAsrClient
             }
         }
 
-        // Esc：錄音中是放棄這次聽寫；傳送中或即時收尾中是不等了，在本機中斷連線，但錄音留著可以重送
+        // Esc：錄音中是放棄這次聽寫；即時收尾中是不等了，在本機中斷連線；單次傳送中也中斷連線，但錄音留著可以重送
         // （Esc 全域偵測，在別的程式按到也不會丟掉講過的話）。等待重送時不理會 Esc，放棄改由點膠囊
         private void CancelDictation()
         {
@@ -785,14 +750,10 @@ namespace AirAsrClient
             // 即時模式中途按 Esc：已經貼出去的句子照樣留一份全文給剪貼簿歷程記錄
             if (_state == State.ListeningRealtime || _state == State.ClosingRealtime) KeepRealtimeText();
 
-            Recording keep = null;
-            if (_state == State.ProcessingSingle) keep = _processing;
-            // 即時收尾中還沒輸出任何文字：和傳送中一樣，錄音留著，可改用單次重送
-            else if (_state == State.ClosingRealtime && !_realtimeGotText) keep = _closing;
+            Recording keep = _state == State.ProcessingSingle ? _processing : null;
 
             _sessionId++;
             _processing = null;
-            _closing = null;
             _maxTimer.Stop();
             CleanupCapture();
             CleanupLive();

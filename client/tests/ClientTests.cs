@@ -88,7 +88,7 @@ namespace AirAsrClient
             Run("Providers.DescribeCloudSources lists only fully configured sources", delegate
             {
                 CloudSettings s = new CloudSettings();
-                AssertEqual("單次未設定，即時未設定", Providers.DescribeCloudSources(s), "empty");
+                AssertEqual("尚未設定任何來源", Providers.DescribeCloudSources(s), "empty");
 
                 s.sources.single.groq.endpoint = "https://g";
                 s.sources.single.groq.key = "k";
@@ -98,12 +98,12 @@ namespace AirAsrClient
                 s.sources.single.mistral.model = "m";
                 s.sources.single.google.endpoint = "https://x";
                 s.sources.single.google.model = "m";
-                AssertEqual("單次已設定 groq、mistral，即時未設定", Providers.DescribeCloudSources(s), "google without key is skipped");
+                AssertEqual("已設定 groq、mistral", Providers.DescribeCloudSources(s), "google without key is skipped");
 
                 s.sources.realtime.google.endpoint = "wss://x";
                 s.sources.realtime.google.key = "k";
                 s.sources.realtime.google.model = "m";
-                AssertEqual("單次已設定 groq、mistral，即時已設定", Providers.DescribeCloudSources(s), "realtime ready");
+                AssertEqual("已設定 groq、mistral、google 即時", Providers.DescribeCloudSources(s), "realtime ready");
             });
 
             Run("Providers.GetSingleSource resolves groq/google/mistral case-insensitively", delegate
@@ -716,11 +716,11 @@ namespace AirAsrClient
                 AssertEqual("30 小時 5 分", LogStore.FormatDuration(108300), "hours never roll over into days");
 
                 LogStats s = new LogStats();
-                AssertEqual("最近 7 天還沒有聽寫紀錄", LogStore.FormatStats(s), "empty");
+                AssertEqual("還沒有聽寫紀錄（最近 7 天）", LogStore.FormatStats(s), "empty");
                 s.count = 12;
                 s.duration = 192;
                 s.chars = 1234;
-                AssertEqual("最近 7 天聽寫 12 次，共 3 分 12 秒、1,234 字", LogStore.FormatStats(s), "sentence");
+                AssertEqual("聽寫 12 次，共 3 分 12 秒、1,234 字（最近 7 天）", LogStore.FormatStats(s), "sentence");
             });
 
             Run("LogStore.FormatEntries formats single, realtime and error entries", delegate
@@ -763,10 +763,10 @@ namespace AirAsrClient
                 string[] lines = text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
                 AssertEqual(6, lines.Length, "line count: " + text);
                 Assert(lines[0].EndsWith("] 尚未設定轉寫來源"), "oldest error on top: " + lines[0]);
-                Assert(lines[1].EndsWith("] 即時聽寫 5 秒，由 Google 轉寫，貼到 notepad.exe"), "realtime header: " + lines[1]);
+                Assert(lines[1].EndsWith("] Google 即時 5 秒，貼到 notepad.exe"), "realtime header: " + lines[1]);
                 AssertEqual("  第一句", lines[2], "first sentence in order");
                 AssertEqual("  第二句", lines[3], "second sentence in order");
-                Assert(lines[4].EndsWith("] 重送單次聽寫 3.2 秒，由 Groq 處理 1.1 秒"), "newest single at the bottom: " + lines[4]);
+                Assert(lines[4].EndsWith("] 重送 Groq 3.2 秒，處理 1.1 秒"), "newest single at the bottom: " + lines[4]);
                 AssertEqual("  你好", lines[5], "single text");
                 Assert(!text.Contains("[]"), "no empty app brackets");
             });
@@ -826,7 +826,7 @@ namespace AirAsrClient
                 string[] lines = LogStore.FormatEntries(entries).Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
                 AssertEqual(4, lines.Length, "line count: " + string.Join(" | ", lines));
                 Assert(lines[0].EndsWith("] 貼上失敗，文字已留在剪貼簿"), "error before the block: " + lines[0]);
-                Assert(lines[1].EndsWith("] 即時聽寫 2 秒，由 Google 轉寫"), "session block at its newest entry: " + lines[1]);
+                Assert(lines[1].EndsWith("] Google 即時 2 秒"), "session block at its newest entry: " + lines[1]);
                 AssertEqual("  新一", lines[2], "first sentence");
                 AssertEqual("  新二", lines[3], "second sentence stays in the same block");
             });

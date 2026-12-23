@@ -841,12 +841,12 @@ namespace AirAsrClient
             _summaryLabel.ForeColor = Theme.Muted;
             if (string.IsNullOrWhiteSpace(_config.cloudUrl) || string.IsNullOrWhiteSpace(_config.authToken))
             {
-                _summaryLabel.Text = "請填寫雲端網址與連線密碼後點擊「立即同步」。";
+                _summaryLabel.Text = "填寫雲端網址與連線密碼後按「立即同步」";
                 return;
             }
             if (_cache == null || _cache.syncedAt <= 0 || _cache.settings == null)
             {
-                _summaryLabel.Text = "尚未同步雲端設定，請點擊「立即同步」。";
+                _summaryLabel.Text = "尚未同步，請按「立即同步」";
                 return;
             }
 
@@ -881,7 +881,7 @@ namespace AirAsrClient
             if (entries.Count == 0)
             {
                 _logsBox.ForeColor = Theme.Muted;
-                _logsBox.Text = "尚無轉寫紀錄。";
+                _logsBox.Text = "尚無紀錄";
                 return;
             }
 

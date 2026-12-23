@@ -89,9 +89,9 @@ namespace AirAsrClient
             {
                 if (IsSingleSourceReady(settings, name)) ready.Add(name);
             }
-            string single = ready.Count > 0 ? "單次已設定 " + string.Join("、", ready) : "單次未設定";
-            string realtime = IsRealtimeSourceReady(settings) ? "即時已設定" : "即時未設定";
-            return single + "，" + realtime;
+            // 名稱本身就看得出是單次還是即時，不用另外分兩段
+            if (IsRealtimeSourceReady(settings)) ready.Add("google 即時");
+            return ready.Count > 0 ? "已設定 " + string.Join("、", ready) : "尚未設定任何來源";
         }
 
         // 轉寫時的例外對應到膠囊錯誤。HttpClient 逾時與使用者按 Esc 都是 OperationCanceledException（含 TaskCanceledException），

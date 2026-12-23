@@ -121,9 +121,9 @@ namespace AirAsrClient
 
         public static string FormatStats(LogStats stats)
         {
-            if (stats.count == 0) return "最近 7 天還沒有聽寫紀錄";
+            if (stats.count == 0) return "還沒有聽寫紀錄（最近 7 天）";
             return string.Format(
-                "最近 7 天聽寫 {0} 次，共 {1}、{2} 字",
+                "聽寫 {0} 次，共 {1}、{2} 字（最近 7 天）",
                 stats.count,
                 FormatDuration(stats.duration),
                 stats.chars.ToString("#,0", CultureInfo.InvariantCulture));
@@ -185,23 +185,18 @@ namespace AirAsrClient
                 }
                 else if (IsTranscript(e))
                 {
+                    // 來源名稱就看得出是單次（Groq、Google、Mistral）還是即時（Google 即時），不再寫「單次聽寫」
                     StringBuilder head = new StringBuilder();
-                    head.Append(e.resent ? "重送單次聽寫 " : "單次聽寫 ").Append(FormatDuration(e.duration));
-                    if (!string.IsNullOrEmpty(e.source))
-                    {
-                        head.Append("，由 ").Append(SourceName(e.source)).Append(" 處理 ").Append(FormatDuration(e.elapsed));
-                    }
+                    if (e.resent) head.Append("重送 ");
+                    head.Append(SourceLabel(e.source, false)).Append(' ').Append(FormatDuration(e.duration));
+                    head.Append("，處理 ").Append(FormatDuration(e.elapsed));
                     AppendApp(head, e.app);
                     AppendHeader(sb, e.timestamp, head.ToString());
                     AppendIndented(sb, e.detail);
                 }
-                else if (string.Equals(e.type, "error", StringComparison.OrdinalIgnoreCase))
-                {
-                    AppendHeader(sb, e.timestamp, e.summary);
-                    AppendIndented(sb, e.detail);
-                }
                 else
                 {
+                    // 錯誤與其他紀錄：標題就是那一句，有細節才另寫
                     AppendHeader(sb, e.timestamp, e.summary);
                     AppendIndented(sb, e.detail);
                 }
@@ -217,11 +212,7 @@ namespace AirAsrClient
             for (int k = 0; k < group.Count; k++) duration += group[k].duration;
 
             StringBuilder line = new StringBuilder();
-            line.Append("即時聽寫 ").Append(FormatDuration(duration));
-            if (!string.IsNullOrEmpty(head.source))
-            {
-                line.Append("，由 ").Append(SourceName(head.source)).Append(" 轉寫");
-            }
+            line.Append(SourceLabel(head.source, true)).Append(' ').Append(FormatDuration(duration));
             AppendApp(line, head.app);
             AppendHeader(sb, head.timestamp, line.ToString());
             for (int k = 0; k < group.Count; k++)
@@ -250,13 +241,17 @@ namespace AirAsrClient
             }
         }
 
-        private static string SourceName(string source)
+        // 紀錄標題開頭的來源：Groq、Google、Mistral、Google 即時；舊紀錄沒有來源時寫「單次」或「即時」
+        private static string SourceLabel(string source, bool realtime)
         {
             string s = (source ?? "").Trim().ToLowerInvariant();
-            if (s == "groq") return "Groq";
-            if (s == "google") return "Google";
-            if (s == "mistral") return "Mistral";
-            return source;
+            string name;
+            if (s == "groq") name = "Groq";
+            else if (s == "google") name = "Google";
+            else if (s == "mistral") name = "Mistral";
+            else name = (source ?? "").Trim();
+            if (name.Length == 0) return realtime ? "即時" : "單次";
+            return realtime ? name + " 即時" : name;
         }
 
         private static bool IsTranscript(LogEntry e)
