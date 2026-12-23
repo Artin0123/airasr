@@ -58,7 +58,7 @@ namespace AirAsrClient
         public static DictError Server(string detail) { return Resendable("服務暫時異常", detail); }
         public static DictError Transcribe(string detail) { return SeeLog("轉寫失敗", detail); }
         public static DictError Realtime(string detail) { return SeeLog("即時連線失敗", detail); }
-        // 貼上失敗不另外保留：文字在剪貼簿（與剪貼簿歷程記錄第一筆），轉寫紀錄裡也有全文
+        // 貼上失敗不另外保留：文字留在剪貼簿，轉寫紀錄裡也有全文
         public static DictError PasteFailed(string detail) { return Plain("貼上失敗，文字已留在剪貼簿", detail); }
         public static DictError PasteClipboardFailed(string detail) { return Plain("貼上失敗，剪貼簿無法使用", detail); }
         // 傳送中按 Esc：不是錯誤，但處理方式相同，錄音留著等使用者決定

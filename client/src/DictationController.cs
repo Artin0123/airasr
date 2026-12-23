@@ -34,7 +34,8 @@ namespace AirAsrClient
             public string Text;
             public string WriteMethod;
             public string App;
-            public string HistoryText;  // 留在剪貼簿歷程記錄的文字：單次是這段，即時是這次到目前為止的全文
+            public bool ExcludeFromHistory; // 即時模式的一句：不進剪貼簿歷程記錄
+            public bool KeepOnly;       // 即時模式整次結束：只把全文留給剪貼簿歷程記錄，不貼上
         }
 
         // 一段要送去單次轉寫的錄音，只放在記憶體、不寫硬碟。
@@ -85,7 +86,7 @@ namespace AirAsrClient
         private bool _realtimeGotText;      // 這次是否已經輸出過文字
         private string _realtimeCloseError; // 結束等待期間收到的錯誤，等收尾時一併處理
         private string _pendingInterim = ""; // 目前這一句還沒定稿的預覽文字
-        private string _realtimeText = "";  // 這次已經輸出的全文，剪貼簿歷程記錄留這一份
+        private string _realtimeText = "";  // 這次已經輸出的全文，整次結束時留一份給剪貼簿歷程記錄
         private Recording _closing;         // 收尾中、可能要改用單次的整段錄音
         private GoogleLiveClient _closingClient; // 收尾中的連線，按 Esc 時直接中斷
 
@@ -125,8 +126,6 @@ namespace AirAsrClient
 
             _pasteThread = new Thread(RunPasteLoop);
             _pasteThread.IsBackground = true;
-            // 剪貼簿歷程記錄（WinRT）在這條執行緒上呼叫
-            _pasteThread.SetApartmentState(ApartmentState.STA);
             _pasteThread.Start();
         }
 
@@ -538,7 +537,7 @@ namespace AirAsrClient
                     entry.chars = text.Length;
                     entry.summary = string.Format("{0} 單次聽寫完成", rec.Source);
                     entry.detail = text;
-                    EnqueuePaste(text, writeMethod, entry, text);
+                    EnqueuePaste(text, writeMethod, entry, false);
                 });
             });
             t.IsBackground = true;
@@ -605,6 +604,7 @@ namespace AirAsrClient
 
                     // 已經收到東西：斷線當下的預覽文字直接貼上，然後結束
                     FlushPendingInterim();
+                    KeepRealtimeText();
                     _maxTimer.Stop();
                     CleanupCapture();
                     CleanupLive();
@@ -637,9 +637,21 @@ namespace AirAsrClient
             entry.chars = text.Length;
             entry.summary = summary;
             entry.detail = text;
-            // 每句都蓋掉上一句的話，中間沒貼上的那句會被下一句擠掉，所以歷程記錄留這次的全文
+            // 每句都進剪貼簿歷程記錄的話一次會多好幾筆，所以每句都排除，整次結束時再留一份全文
             _realtimeText += text;
-            EnqueuePaste(text, _config.writeMethod, entry, _realtimeText);
+            EnqueuePaste(text, _config.writeMethod, entry, true);
+        }
+
+        // 即時模式整次結束（正常結束、斷線、Esc）：排在最後一句後面，把這次的全文留給剪貼簿歷程記錄
+        private void KeepRealtimeText()
+        {
+            string text = _realtimeText;
+            _realtimeText = "";
+            if (_disposed || string.IsNullOrEmpty(text)) return;
+            PasteJob job = new PasteJob();
+            job.Text = text;
+            job.KeepOnly = true;
+            QueuePaste(job);
         }
 
         // 斷線或收尾時還有沒等到定稿的預覽文字：收到什麼就貼什麼，不讓最後一句消失
@@ -691,6 +703,7 @@ namespace AirAsrClient
                     MarkSettled();
                     // 收尾結束還有沒等到定稿的預覽（收尾逾時或斷線）：照樣貼上
                     FlushPendingInterim();
+                    KeepRealtimeText();
 
                     // 有講話卻一句結果都沒收到（例如還沒連上就按了結束，或收尾時斷線）：
                     // 整段錄音改用單次轉寫，不讓這段話靜靜消失
@@ -769,6 +782,9 @@ namespace AirAsrClient
                 ThreadPool.QueueUserWorkItem(delegate { c.Dispose(); });
             }
 
+            // 即時模式中途按 Esc：已經貼出去的句子照樣留一份全文給剪貼簿歷程記錄
+            if (_state == State.ListeningRealtime || _state == State.ClosingRealtime) KeepRealtimeText();
+
             Recording keep = null;
             if (_state == State.ProcessingSingle) keep = _processing;
             // 即時收尾中還沒輸出任何文字：和傳送中一樣，錄音留著，可改用單次重送
@@ -792,7 +808,7 @@ namespace AirAsrClient
         }
 
         // 轉寫結果在這裡（UI 執行緒）就寫進紀錄，順序與錯誤紀錄一致；就算貼上卡住或失敗，紀錄裡也已經有文字
-        private void EnqueuePaste(string text, string writeMethod, LogEntry entry, string historyText)
+        private void EnqueuePaste(string text, string writeMethod, LogEntry entry, bool excludeFromHistory)
         {
             if (_disposed || string.IsNullOrWhiteSpace(text)) return;
             LogStore.Append(entry);
@@ -802,7 +818,13 @@ namespace AirAsrClient
             job.Text = text;
             job.WriteMethod = writeMethod;
             job.App = entry.app;
-            job.HistoryText = historyText;
+            job.ExcludeFromHistory = excludeFromHistory;
+            QueuePaste(job);
+        }
+
+        // 交給背景貼上執行緒，依排入的順序處理
+        private void QueuePaste(PasteJob job)
+        {
             _pasteQueue.Enqueue(job);
             try { _pasteSignal.Set(); } catch { }
         }
@@ -816,7 +838,12 @@ namespace AirAsrClient
                 {
                     if (_disposed) return;
 
-                    PasteStatus status = PasteInjector.InjectText(job.Text, job.WriteMethod, job.HistoryText);
+                    if (job.KeepOnly)
+                    {
+                        PasteInjector.KeepForHistory(job.Text);
+                        continue;
+                    }
+                    PasteStatus status = PasteInjector.InjectText(job.Text, job.WriteMethod, job.ExcludeFromHistory);
                     if (status == PasteStatus.Success || _disposed) continue;
                     if (!_uiDispatcher.IsHandleCreated || _uiDispatcher.IsDisposed) continue;
 
@@ -828,7 +855,7 @@ namespace AirAsrClient
                             // 已經貼上，不打斷畫面，只寫紀錄
                             _uiDispatcher.BeginInvoke((Action)delegate
                             {
-                                AppendInfo("剪貼簿沒有還原", "剪貼簿被其他程式占用超過 1 秒，現在是轉寫文字；原本的內容可從 Win+V 找回", app);
+                                AppendInfo("剪貼簿沒有還原", "剪貼簿被其他程式占用超過 1 秒，現在是轉寫文字，原本的內容沒有放回去", app);
                             });
                             continue;
                         }

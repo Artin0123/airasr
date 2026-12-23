@@ -543,26 +543,6 @@ namespace AirAsrClient
             });
 
 
-            Run("ClipboardHistory deletes only its own old items and unconfirmed texts", delegate
-            {
-                List<string> unconfirmed = new List<string>();
-                ClipboardHistory.AddUnconfirmed(unconfirmed, "甲");
-                ClipboardHistory.AddUnconfirmed(unconfirmed, "甲");
-                ClipboardHistory.AddUnconfirmed(unconfirmed, "");
-                AssertEqual(1, unconfirmed.Count, "duplicates and empty skipped");
-                for (int i = 0; i < 30; i++) ClipboardHistory.AddUnconfirmed(unconfirmed, "句" + i);
-                AssertEqual(20, unconfirmed.Count, "capped");
-                Assert(!unconfirmed.Contains("甲") && unconfirmed.Contains("句29"), "oldest dropped first");
-
-                unconfirmed.Clear();
-                unconfirmed.Add("沒等到");
-                Assert(!ClipboardHistory.ShouldDelete("new", "沒等到", "new", "old", unconfirmed), "never the item just kept");
-                Assert(ClipboardHistory.ShouldDelete("old", "任何內容", "new", "old", unconfirmed), "previous own item by id");
-                Assert(ClipboardHistory.ShouldDelete("x", "沒等到", "new", "old", unconfirmed), "unconfirmed text");
-                Assert(!ClipboardHistory.ShouldDelete("x", "使用者複製的", "new", "old", unconfirmed), "user item kept");
-                Assert(!ClipboardHistory.ShouldDelete("x", null, "new", null, unconfirmed), "non-text kept, no previous id");
-            });
-
             Run("CapsuleForm relative position keeps edges and center across screens and scales", delegate
             {
                 Rectangle a = new Rectangle(0, 0, 1920, 1040);          // 100%
@@ -612,6 +592,24 @@ namespace AirAsrClient
                 AssertEqual((int)Math.Round(SoundCue.Peak * 32767), peak, "peak volume");
                 AssertEqual(0, (int)BitConverter.ToInt16(wav, 44), "starts silent");
                 Assert(Math.Abs((int)BitConverter.ToInt16(wav, wav.Length - 2)) < 200, "fades out at the end");
+            });
+
+            Run("PasteInjector reads the clipboard history switch as a DWORD 1 only", delegate
+            {
+                Assert(PasteInjector.IsHistoryValueOn(1), "1 is on");
+                Assert(!PasteInjector.IsHistoryValueOn(0), "0 is off");
+                Assert(!PasteInjector.IsHistoryValueOn(null), "missing is off");
+                Assert(!PasteInjector.IsHistoryValueOn("1"), "string is off");
+                Assert(!PasteInjector.IsHistoryValueOn(1L), "qword is off");
+            });
+
+            Run("PasteInjector.ShouldRestore keeps the transcript only when Win+V has the original", delegate
+            {
+                Assert(PasteInjector.ShouldRestore(false, false, false), "history off: restore");
+                Assert(!PasteInjector.ShouldRestore(true, false, false), "history on: keep the transcript");
+                Assert(PasteInjector.ShouldRestore(true, true, false), "history on but original excluded (password): restore");
+                Assert(!PasteInjector.ShouldRestore(false, false, true), "user copied meanwhile: never overwrite");
+                Assert(!PasteInjector.ShouldRestore(true, true, true), "user copied meanwhile, excluded original: never overwrite");
             });
 
             Run("Providers.NormalizeSingleSource falls back to the first source", delegate

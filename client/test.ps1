@@ -7,8 +7,6 @@ $distDir = Join-Path $PSScriptRoot "dist"
 New-Item -ItemType Directory -Path $distDir -Force | Out-Null
 
 $testExe = Join-Path $distDir "airasr-client-tests.exe"
-$winmd = Join-Path $env:WINDIR "System32\WinMetadata"
-$fwDir = Split-Path $csc
 $sources = Get-ChildItem -Path (Join-Path $PSScriptRoot "src") -Filter "*.cs" |
   Where-Object { $_.Name -ne "Program.cs" } |
   ForEach-Object { $_.FullName }
@@ -27,9 +25,6 @@ $testSource = Join-Path $PSScriptRoot "tests\ClientTests.cs"
   /r:System.Windows.Forms.dll `
   /r:System.Web.Extensions.dll `
   /r:System.Net.Http.dll `
-  "/r:$winmd\Windows.ApplicationModel.winmd" `
-  "/r:$winmd\Windows.Foundation.winmd" `
-  "/r:$fwDir\System.Runtime.dll" `
   $sources `
   $testSource
 

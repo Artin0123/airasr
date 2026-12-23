@@ -158,8 +158,11 @@
 - **背景串行貼上佇列**：單次轉寫與即時句級定稿統一送入單一背景串行佇列執行貼上與本地紀錄追加，維持寫入順序且不阻塞 UI 執行緒。
 - **失敗與提權視窗（UIPI）處理**：
   - 貼上前嘗試檢查前景視窗進程權限（若 `OpenProcess` 失敗回傳拒絕存取，判定為高權限目標）。
-  - 貼上成功後延遲短暫時間還原原剪貼簿；判定為高權限視窗、修飾鍵逾時未放開，或 `SendInput` 回傳的事件數少於送出數（系統拒絕，例如鎖定畫面、UAC 安全桌面）時，將轉寫結果**保留於剪貼簿（不還原）**。每次都先備份原剪貼簿：開啟失敗時完全不動；寫入轉寫文字失敗時把已清空的原內容寫回去（`WriteBackup`，與成功後還原共用），文字不在剪貼簿。
-  - `SendInput` 成功但目標程式沒收下（例如焦點被點走）系統不會回報，無法偵測；兜底是剪貼簿歷程記錄：`ClipboardHistory.cs` 以 WinRT `Windows.ApplicationModel.DataTransfer.Clipboard`（`GetHistoryItemsAsync`、`DeleteItemFromHistory`，Windows 10 1809+，編譯時引用系統內建 `System32\WinMetadata` 的 `.winmd`，不需 SDK）在貼上後等歷程記錄第一筆變成轉寫文字（實測約 230 ms，上限 1 秒）、依存檔的編號刪掉上一筆自己留的，以及先前沒等到記錄、內容完全相同的項目，再以排除格式還原原剪貼簿（剪貼簿被占用時最多等 1 秒，失敗寫紀錄）。WinRT 非同步呼叫以輪詢狀態等待並設 2 秒上限，不用 `AsTask`（需 SDK 的 `Windows.winmd`）；在 STA 上等 `DataPackageView` 會卡死，所以只用歷程記錄項目，不讀目前剪貼簿。
+  - 每次都先備份原剪貼簿：開啟失敗時完全不動；寫入轉寫文字失敗時把已清空的原內容寫回去（`WriteBackup`，加排除格式，不會被 Win+V 重複記），文字不在剪貼簿。判定為高權限視窗、修飾鍵逾時未放開，或 `SendInput` 回傳的事件數少於送出數（系統拒絕，例如鎖定畫面、UAC 安全桌面）時，將轉寫結果**保留於剪貼簿（不還原）**。
+  - 貼上成功後是否還原依剪貼簿歷程記錄的開關（讀 `HKCU\Software\Microsoft\Clipboard\EnableClipboardHistory`，只有 DWORD 1 算開，沒有這個值或其他型別都當成關閉）：開啟時不還原，轉寫文字就是目前的剪貼簿，也是 Win+V 第一筆；關閉時等目標程式讀走（120 ms）再還原。開啟時若原本的內容帶 `ExcludeClipboardContentFromMonitorProcessing` 或 `CanIncludeInClipboardHistory`=0（密碼管理器等），Win+V 沒有它，照樣還原；剪貼簿若還是自己上一次寫的（即時模式上一句本身帶排除標記）則不算。兩種模式都以 `GetClipboardSequenceNumber` 判斷使用者在等待中有沒有複製新東西，有就不還原（實測沒有人複製時，寫入後 1.5 秒內序號不會自己變，歷程記錄服務讀取不影響序號）。判斷集中在 `PasteInjector.ShouldRestore`。
+  - 即時模式每句加 `ExcludeClipboardContentFromMonitorProcessing` 不進 Win+V（實測歷程記錄約 230 ms 才讀剪貼簿，句子之間通常超過這個時間，不排除會一句一筆）。整次結束時，開啟歷程記錄、且剪貼簿序號還是自己最後寫的，才把全文放上剪貼簿一次（使用者在最後一句之後複製了東西，或剛還原了原本的內容，就不放）；寫入失敗時放回原本的內容。
+  - `SendInput` 成功但目標程式沒收下（例如焦點被點走）系統不會回報，無法偵測；開啟歷程記錄時轉寫文字就在剪貼簿，直接再貼即可，否則從紀錄分頁複製。
+  - Win+V 只能在最上面新增或刪除項目，不能插入中間，所以「轉寫文字進 Win+V」與「目前剪貼簿維持原本內容」無法同時成立且順序一致：試過還原後以 `SetHistoryItemAsContent` 設回原本那筆，順序不變；讓原本的內容重新被記一次再刪舊的那筆雖然可行，但每次多等約 250 ms，且釘選會掉、檔案與大圖片仍不一致，所以不採用。
 
 ### 4.4 懸浮膠囊渲染（GDI+ `UpdateLayeredWindow`）
 

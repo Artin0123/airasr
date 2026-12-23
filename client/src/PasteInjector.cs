@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace AirAsrClient
 {
@@ -15,7 +16,7 @@ namespace AirAsrClient
         ClipboardFailed,    // 剪貼簿被占用或寫不進去：文字不在剪貼簿，原本的內容不動
         ModifiersHeld,      // 修飾鍵一直沒放開：文字留在剪貼簿
         SendFailed,         // 系統拒絕模擬按鍵（例如鎖定畫面、UAC 視窗在前景）：文字留在剪貼簿
-        RestoreFailed       // 已貼上，但剪貼簿一直被占用，原本的內容沒放回去：剪貼簿現在是轉寫文字
+        RestoreFailed       // 要還原時：已貼上，但剪貼簿一直被占用，原本的內容沒放回去，剪貼簿現在是轉寫文字
     }
 
     public static class PasteInjector
@@ -112,6 +113,9 @@ namespace AirAsrClient
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern uint RegisterClipboardFormat(string lpszFormat);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetClipboardSequenceNumber();
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
@@ -268,21 +272,6 @@ namespace AirAsrClient
             if (ExcludeFromHistoryFormat != 0) SetClipboardBytes(ExcludeFromHistoryFormat, new byte[4]);
         }
 
-        // 把 text 放上剪貼簿（不還原）。呼叫前剪貼簿必須已經關閉
-        private static bool PutText(string text)
-        {
-            if (!TryOpenClipboardWithRetry()) return false;
-            try
-            {
-                EmptyClipboard();
-                return SetClipboardBytes(CF_UNICODETEXT, Encoding.Unicode.GetBytes(text + "\0"));
-            }
-            finally
-            {
-                CloseClipboard();
-            }
-        }
-
         // 回傳是否放回去了
         private static bool RestoreClipboard(List<ClipboardFormatData> backup)
         {
@@ -383,14 +372,66 @@ namespace AirAsrClient
             return true;
         }
 
-        [DllImport("user32.dll")]
-        private static extern uint GetClipboardSequenceNumber();
-
-        // 貼上後等目標程式讀走剪貼簿的時間
+        // 貼上後等目標程式讀走剪貼簿的時間：之後才能還原，或讓下一段（即時模式的下一句）換上剪貼簿
         private const int PasteSettleMs = 120;
 
-        // historyText：要留在剪貼簿歷程記錄（Win+V）第一筆的文字，貼上成功與否都留，貼錯地方時可以從那裡拿回來
-        public static PasteStatus InjectText(string text, string writeMethod, string historyText)
+        // Windows「設定 > 系統 > 剪貼簿 > 剪貼簿歷程記錄」的開關（按 Win+V 跳出的「開啟」也寫這裡），1 是開；
+        // 從沒切換過時沒有這個值，與 Windows 預設相同當成關閉
+        public static bool IsHistoryEnabled()
+        {
+            try
+            {
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Clipboard"))
+                {
+                    return IsHistoryValueOn(key != null ? key.GetValue("EnableClipboardHistory") : null);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        // 只有 DWORD 1 算開；沒有這個值、其他型別都當成關閉（關閉時會還原，是不影響使用者的那一邊）
+        internal static bool IsHistoryValueOn(object value)
+        {
+            return value is int && (int)value == 1;
+        }
+
+        // 貼完要不要把原本的剪貼簿放回去：
+        // - 等待中使用者複製了新東西（剪貼簿序號變了）：不還原，以免蓋掉
+        // - 沒開歷程記錄：還原，不影響使用者
+        // - 開了歷程記錄：不還原，Win+V 第二筆就是原本的內容；但原本的內容本來就不進 Win+V（密碼管理器等複製時加了排除標記）時，
+        //   換掉就找不回來，所以照樣還原
+        internal static bool ShouldRestore(bool historyOn, bool originalExcluded, bool clipboardChanged)
+        {
+            if (clipboardChanged) return false;
+            return !historyOn || originalExcluded;
+        }
+
+        // 程式要求剪貼簿不進歷程記錄的兩種標記：ExcludeClipboardContentFromMonitorProcessing（有就算），
+        // CanIncludeInClipboardHistory（DWORD 0）
+        private static readonly uint CanIncludeInHistoryFormat = RegisterClipboardFormat("CanIncludeInClipboardHistory");
+
+        private static bool IsExcludedFromHistory(List<ClipboardFormatData> backup)
+        {
+            for (int i = 0; i < backup.Count; i++)
+            {
+                ClipboardFormatData d = backup[i];
+                if (ExcludeFromHistoryFormat != 0 && d.Format == ExcludeFromHistoryFormat) return true;
+                if (CanIncludeInHistoryFormat != 0 && d.Format == CanIncludeInHistoryFormat && d.Bytes.Length >= 4 && BitConverter.ToInt32(d.Bytes, 0) == 0) return true;
+            }
+            return false;
+        }
+
+        // 最近一次自己寫入剪貼簿後的序號：即時模式結束時用來判斷使用者在最後一句之後有沒有複製新東西。只在貼上執行緒讀寫
+        private static uint _ownSequence;
+
+        // 開了剪貼簿歷程記錄：轉寫文字就留在剪貼簿（與 Windows 一般的複製相同，Win+V 第一筆就是目前的剪貼簿），
+        // 原本的內容在 Win+V 第二筆；貼錯地方（例如焦點被點走，系統不會回報）時直接再按 Ctrl+V 或從 Win+V 拿回來。
+        // 沒開：貼完還原原本的剪貼簿，不影響使用者。明確失敗時兩種都把文字留在剪貼簿讓使用者自己貼。
+        // excludeFromHistory：不讓 Win+V 記這一段（即時模式每一句都是，整次結束後由 KeepForHistory 留一份全文）
+        public static PasteStatus InjectText(string text, string writeMethod, bool excludeFromHistory)
         {
             if (string.IsNullOrEmpty(text)) return PasteStatus.Success;
 
@@ -402,62 +443,65 @@ namespace AirAsrClient
             bool released = WaitUntil(delegate { return !AnyModifierHeld(); }, ModifierWaitMs, 10);
             // 等待期間前景視窗可能換了，提權判斷放在等待之後
             bool elevated = IsForegroundElevated();
+            bool historyOn = IsHistoryEnabled();
 
             if (!TryOpenClipboardWithRetry())
             {
                 return PasteStatus.ClipboardFailed;
             }
 
-            // 一律先備份：寫入轉寫文字失敗時要放回去，不讓使用者的剪貼簿因為這次失敗而清空。
-            // 文字要留在剪貼簿的情況（提權視窗、修飾鍵沒放開、按鍵送不出去）只是不還原
+            // 先備份：寫入轉寫文字失敗時要放回去，不讓使用者的剪貼簿因為這次失敗而清空；沒開歷程記錄時貼完也用它還原
             List<ClipboardFormatData> backup;
+            bool originalExcluded;
             try
             {
                 backup = BackupClipboard();
+                // 剪貼簿還是自己上一次寫的（即時模式的上一句，本身帶排除標記）就不算使用者的排除內容，不然每句都會被還原
+                originalExcluded = GetClipboardSequenceNumber() != _ownSequence && IsExcludedFromHistory(backup);
                 EmptyClipboard();
                 if (!SetClipboardBytes(CF_UNICODETEXT, utf16))
                 {
                     WriteBackup(backup);
                     return PasteStatus.ClipboardFailed;
                 }
+                if (excludeFromHistory && ExcludeFromHistoryFormat != 0) SetClipboardBytes(ExcludeFromHistoryFormat, new byte[4]);
             }
             finally
             {
                 CloseClipboard();
             }
-            // 還原前剪貼簿若被別人改過（使用者在等待中複製了新東西），就不還原，以免蓋掉
-            uint ours = GetClipboardSequenceNumber();
+            _ownSequence = GetClipboardSequenceNumber();
 
-            // 文字留在剪貼簿讓使用者自己貼（高權限視窗會擋模擬按鍵；修飾鍵一直沒放開；按鍵沒送出去），歷程記錄也留這段
-            PasteStatus failed = PasteStatus.Success;
-            if (elevated) failed = PasteStatus.ElevatedFallback;
-            else if (!released) failed = PasteStatus.ModifiersHeld;
-            else
-            {
-                Thread.Sleep(25);
-                if (!SendPasteKeys(writeMethod)) failed = PasteStatus.SendFailed;
-            }
-            if (failed != PasteStatus.Success)
-            {
-                if (ClipboardHistory.IsEnabled()) ClipboardHistory.KeepLatest(text);
-                return failed;
-            }
-
+            // 高權限視窗會擋模擬按鍵；修飾鍵一直沒放開；按鍵沒送出去：文字留在剪貼簿讓使用者自己貼
+            if (elevated) return PasteStatus.ElevatedFallback;
+            if (!released) return PasteStatus.ModifiersHeld;
+            Thread.Sleep(25);
+            if (!SendPasteKeys(writeMethod)) return PasteStatus.SendFailed;
             Thread.Sleep(PasteSettleMs);
-            if (ClipboardHistory.IsEnabled() && GetClipboardSequenceNumber() == ours)
-            {
-                // 即時模式歷程記錄留這次的全文：貼完這一句再換成全文，讓歷程記錄記下
-                string keep = string.IsNullOrEmpty(historyText) ? text : historyText;
-                bool placed = keep == text || PutText(keep);
-                if (placed)
-                {
-                    if (keep != text) ours = GetClipboardSequenceNumber();
-                    ClipboardHistory.KeepLatest(keep);
-                }
-            }
 
-            if (GetClipboardSequenceNumber() == ours && !RestoreClipboard(backup)) return PasteStatus.RestoreFailed;
-            return PasteStatus.Success;
+            bool changed = GetClipboardSequenceNumber() != _ownSequence;
+            if (!ShouldRestore(historyOn, originalExcluded, changed)) return PasteStatus.Success;
+            // 還原後剪貼簿是使用者的內容，不更新 _ownSequence：即時模式結束時就不會拿全文蓋掉它
+            return RestoreClipboard(backup) ? PasteStatus.Success : PasteStatus.RestoreFailed;
+        }
+
+        // 即時模式整次結束：開了歷程記錄時把這次的全文放上剪貼簿，Win+V 只多這一筆。
+        // 沒開、或剪貼簿已經不是自己最後寫的（使用者在最後一句之後複製了新東西，或剛才還原了原本的內容）時不動
+        public static void KeepForHistory(string text)
+        {
+            if (string.IsNullOrEmpty(text) || !IsHistoryEnabled()) return;
+            if (GetClipboardSequenceNumber() != _ownSequence || !TryOpenClipboardWithRetry()) return;
+            try
+            {
+                List<ClipboardFormatData> backup = BackupClipboard();
+                EmptyClipboard();
+                if (!SetClipboardBytes(CF_UNICODETEXT, Encoding.Unicode.GetBytes(text + "\0"))) WriteBackup(backup);
+            }
+            finally
+            {
+                CloseClipboard();
+            }
+            _ownSequence = GetClipboardSequenceNumber();
         }
     }
 }
