@@ -25,10 +25,9 @@ namespace AirAsrClient
         private const int PagePadBottom = 18;
         private const int TabPadX = 14;
         private const int TabPadY = 6;
-        private const int WindowWidth = 600;
-        private const int WindowHeight = 524;
-        private const int WindowMinWidth = 520;
-        private const int WindowMinHeight = 440;
+        // 視窗內容區（不含標題列與邊框）的預設大小，也是最小大小；寬度讓雲端摘要列出四個來源時不換行
+        private const int WindowWidth = 640;
+        private const int WindowHeight = 540;
 
         // 原生 Flat 下拉選單停用時，外框改灰、兩圈內框改淺灰；內框右緣緊貼箭頭區，箭頭區因此看起來往左變寬 2px。
         // 繪製完後依 WinForms FlatComboAdapter 的幾何，把這幾圈框一律蓋回啟用時的顏色，兩種狀態寬度一致
@@ -146,8 +145,7 @@ namespace AirAsrClient
             BackColor = Theme.Bg;
             ForeColor = Theme.Text;
             Font = new Font("Microsoft YaHei", 11f, FontStyle.Regular, GraphicsUnit.Point);
-            ClientSize = new Size(S(WindowWidth), S(WindowHeight));
-            MinimumSize = new Size(S(WindowMinWidth), S(WindowMinHeight));
+            Size = MinimumSize = SizeFromClientSize(new Size(S(WindowWidth), S(WindowHeight)));
             ShowInTaskbar = true;
 
             BuildUi();

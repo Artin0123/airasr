@@ -294,6 +294,12 @@ namespace AirAsrClient
         }
 
         // 目前版型的本體邏輯尺寸，以及計時膠囊左緣相對於本體左緣的距離
+        // 即時模式只有在有預覽文字時才接上下方的文字膠囊；定稿貼出去、預覽清空後就回到單獨的計時膠囊
+        private bool ShowsPreview
+        {
+            get { return _isRealtime && string.IsNullOrEmpty(_errorText) && !string.IsNullOrWhiteSpace(_previewText); }
+        }
+
         private void GetLayout(out int w, out int h, out float tabOffsetX)
         {
             if (!string.IsNullOrEmpty(_errorText))
@@ -301,7 +307,7 @@ namespace AirAsrClient
                 w = ErrorW;
                 h = ErrorH;
             }
-            else if (_isRealtime)
+            else if (ShowsPreview)
             {
                 w = RealtimeW;
                 h = RealtimeH;
@@ -475,7 +481,7 @@ namespace AirAsrClient
 
             float scale = ScaleAt(TabCenter());
             bool hasError = !string.IsNullOrEmpty(_errorText);
-            bool realtimeLayout = _isRealtime && !hasError;
+            bool realtimeLayout = ShowsPreview;
             int logicalW, logicalH;
             float tabOffsetX;
             GetLayout(out logicalW, out logicalH, out tabOffsetX);
@@ -522,13 +528,25 @@ namespace AirAsrClient
         {
             string key = layout + "|" + w + "x" + h + "|" + scale.ToString("0.###");
             if (_bgCache != null && _bgKey == key) return _bgCache;
+            Bitmap rendered = BuildBackground(layout == "realtime", w, h, pad, scale);
+            if (_bgCache != null) _bgCache.Dispose();
+            _bgCache = rendered;
+            _bgKey = key;
+            return _bgCache;
+        }
 
+        // 浮凸外框、內凹區與陰影；w、h 為本體的裝置像素大小，四周各留 pad 給陰影
+        internal static Bitmap BuildBackground(bool realtime, int w, int h, int pad, float scale)
+        {
             float r = Radius * scale;
             float rim = Rim * scale;
             GraphicsPath frame;
             GraphicsPath well;
+            RectangleF lightBox = new RectangleF(pad, pad, w, h);
+            RectangleF lowerBox = RectangleF.Empty;
+            float blendTop = 0f, blendBottom = 0f;
 
-            if (layout == "realtime")
+            if (realtime)
             {
                 // 上方計時膠囊與下方文字膠囊融合成一條路徑，接合處是凹弧；內凹區是同一條路徑往內縮 rim
                 float cx = pad + w / 2f;
@@ -540,6 +558,13 @@ namespace AirAsrClient
                 frame = CapsuleRenderer.CreateFusedPath(cx, pad, topHalf, r, botTop, botBottom, botHalf, r, fr);
                 well = CapsuleRenderer.CreateFusedPath(cx, pad + rim, topHalf - rim, r - rim,
                     botTop + rim, botBottom - rim, botHalf - rim, r - rim, fr + rim);
+                // 上方計時膠囊照單獨的計時膠囊受光（有沒有預覽看起來都一樣），下方文字膠囊照自己的大小受光，
+                // 兩者重疊的那一段逐列過渡，接合處不會多出一道亮帶或斷層
+                float tabH = SingleH * scale;
+                lightBox = new RectangleF(cx - topHalf, pad, topHalf * 2f, tabH);
+                lowerBox = new RectangleF(pad, botTop, w, botBottom - botTop);
+                blendTop = botTop;
+                blendBottom = pad + tabH;
             }
             else
             {
@@ -548,18 +573,11 @@ namespace AirAsrClient
                 well = CapsuleRenderer.CreatePath(body.Inset(rim));
             }
 
-            // 整個外形當成一個物件受光，即時模式的接合處不會多出一道亮帶
-            RectangleF lightBox = new RectangleF(pad, pad, w, h);
-            Bitmap rendered;
             using (frame)
             using (well)
             {
-                rendered = CapsuleRenderer.Render(w + 2 * pad, h + 2 * pad, scale, frame, well, lightBox, Bg);
+                return CapsuleRenderer.Render(w + 2 * pad, h + 2 * pad, scale, frame, well, lightBox, lowerBox, blendTop, blendBottom, Bg);
             }
-            if (_bgCache != null) _bgCache.Dispose();
-            _bgCache = rendered;
-            _bgKey = key;
-            return rendered;
         }
 
         protected override void Dispose(bool disposing)

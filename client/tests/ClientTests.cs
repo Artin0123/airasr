@@ -612,6 +612,34 @@ namespace AirAsrClient
                 Assert(!PasteInjector.ShouldRestore(true, true, true), "user copied meanwhile, excluded original: never overwrite");
             });
 
+            Run("CapsuleForm realtime top capsule looks the same as the single capsule", delegate
+            {
+                // 有沒有預覽文字會在這兩種版型間切換，上方計時膠囊的受光必須一樣。
+                // 比較下方文字膠囊頂邊以上、離左右圓頭 radius 以內的部分（兩邊形狀完全相同；圓頭邊緣因 1/4 像素對齊差異只比較形狀不比較抗鋸齒）
+                const float s = 1.25f;
+                int pad = (int)Math.Round(CapsuleRenderer.ShadowPad * s);
+                int sw = (int)Math.Round(150 * s), sh = (int)Math.Round(48 * s);
+                int rw = (int)Math.Round(360 * s), rh = (int)Math.Round((2 * 48 - 14) * s);
+                int offX = (int)Math.Round((rw - sw) / 2f);
+                int edge = (int)Math.Ceiling(CapsuleRenderer.Radius * s);
+                // 再往下是單獨膠囊底邊的內陰影，融合外形在那裡接到下方文字膠囊，形狀本來就不同
+                int rows = pad + (int)Math.Floor((48 - 14 - 4) * s);
+                int worst = 0;
+                using (Bitmap single = CapsuleForm.BuildBackground(false, sw, sh, pad, s))
+                using (Bitmap fused = CapsuleForm.BuildBackground(true, rw, rh, pad, s))
+                {
+                    // 第一列是頂邊的抗鋸齒，兩邊差 1/4 像素對齊，不比
+                    for (int y = pad + 1; y < rows; y++)
+                    {
+                        for (int x = pad + edge; x < pad + sw - edge; x++)
+                        {
+                            Color a = single.GetPixel(x, y), b = fused.GetPixel(x + offX, y);
+                            worst = Math.Max(worst, Math.Max(Math.Abs(a.R - b.R), Math.Max(Math.Abs(a.G - b.G), Math.Max(Math.Abs(a.B - b.B), Math.Abs(a.A - b.A)))));
+                        }
+                    }
+                }
+                Assert(worst <= 3, "largest channel difference in the top capsule: " + worst);
+            });
             Run("Providers.NormalizeSingleSource falls back to the first source", delegate
             {
                 AssertEqual("mistral", Providers.NormalizeSingleSource(" Mistral "), "case and spaces");

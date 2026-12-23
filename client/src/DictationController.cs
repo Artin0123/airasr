@@ -571,8 +571,9 @@ namespace AirAsrClient
                 {
                     // 按 Esc 取消後才到的定稿不貼上
                     if (sessionId != _sessionId || string.IsNullOrWhiteSpace(text)) return;
-                    // 這一句的預覽已經由定稿取代
+                    // 這一句的預覽已經由定稿取代：定稿貼出去，下方的預覽膠囊收起來，等下一句的預覽再出現
                     _pendingInterim = "";
+                    _capsule.UpdatePreviewText("");
                     EmitRealtimeText(text, "google 即時聽寫句級定稿");
                 });
             };

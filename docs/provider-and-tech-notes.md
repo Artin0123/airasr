@@ -93,7 +93,7 @@
    - 等待收到 `setupComplete` 後才開始傳送音訊。
 3. **音訊串流**：每 100 ms 傳送 3200 bytes（16 kHz mono PCM16）base64 封裝於 `realtimeInput.audio`（`mimeType: "audio/pcm;rate=16000"`）；結束錄音時傳送 `{ "realtimeInput": { "audioStreamEnd": true } }`。
 4. **接收事件**：
-   - `serverContent.interimInputTranscription.text`：暫時結果，僅更新膠囊固定預覽框，不寫入目標程式。
+   - `serverContent.interimInputTranscription.text`：暫時結果，僅更新膠囊的預覽文字膠囊（有文字才出現，定稿貼出後收起），不寫入目標程式。
    - `serverContent.inputTranscription.text`：句級定稿，逐段透過選定的貼上方式寫入目標程式。
 5. **收尾完成條件**：送出 `audioStreamEnd: true` 後，伺服器不會主動斷線，符合以下任一條件即視為正常完成（總等待上限 5 秒）：
    - 收到 `generationComplete`。
@@ -170,7 +170,7 @@
 - 視窗樣式：`WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`。
 - 幾何尺寸（邏輯 px，圓角半徑皆 `10`）：
   - 單次模式：`150 × 48`，左區計時器 `0:00`，右區 6 條圓角上下對稱音量波（最高 `20`）。
-  - 即時模式：固定 `360 × 82`，即「單次膠囊（上，內容位置不變）」＋「同高 `48` 的文字膠囊（下）」重疊 `14`，兩者以半徑 `10` 凹弧融合成一條封閉路徑（外框、內凹區、陰影都由同一條路徑產生，沒有疊加接縫）。
+  - 即時模式：沒有預覽文字時就是單次膠囊；有預覽文字時是 `360 × 82`，即「單次膠囊（上，內容位置不變）」＋「同高 `48` 的文字膠囊（下）」重疊 `14`，兩者以半徑 `10` 凹弧融合成一條封閉路徑（外框、內凹區、陰影都由同一條路徑產生，沒有疊加接縫）。受光分兩段：上方計時膠囊用單次膠囊的光場（`CapsuleRenderer.Render` 的 lightBox 取計時膠囊的框），下方文字膠囊用自己的框，兩者重疊的那一段逐列線性過渡，所以預覽出現或收起時，計時膠囊看起來完全一樣（測試逐像素比對）。
   - 錯誤提示狀態：`300 × 48`，隱藏計時器與波形，以亮紅文字置中顯示短句 5 秒，底色不變。
 - 浮凸樣式（`CapsuleRenderer.cs`）：寬 `4` 的凸起外框包住同心內凹區（內圓角 = 外圓角 − 外框寬），外陰影、內陰影、上方亮面光暈與內凹區錯位光場對應 CSS `box-shadow` / `radial-gradient`。GDI+ 沒有模糊、`SetClip` 也不做反鋸齒，因此改以軟體合成：形狀先畫成反鋸齒 alpha 遮罩，陰影以三次 box blur 近似高斯模糊（sigma = CSS blur ÷ 2），所有圖層以遮罩相乘後疊加。這部分只在版型、尺寸或 DPI 改變時重算並快取，每幀只疊上計時器、音量條與文字。
 - 文字：計時器、預覽文字、錯誤訊息皆為 `Microsoft YaHei` 粗體 `14` px（隨 DPI 縮放），並以中文字「國」的字面（實際筆畫）高度在各自膠囊中垂直置中，所以各行在膠囊中的位置一致、不隨內容跳動。
