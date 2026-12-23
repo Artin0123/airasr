@@ -13,8 +13,9 @@ namespace AirAsrClient
         public bool sound { get; set; }
         public bool usePolish { get; set; }
         public bool useVocab { get; set; }
-        public int capsuleX { get; set; }
-        public int capsuleY { get; set; }
+        // 膠囊在所在螢幕工作區內的相對位置（0～1），小於 0 用預設位置
+        public double capsuleRelX { get; set; }
+        public double capsuleRelY { get; set; }
 
         public LocalConfig()
         {
@@ -27,8 +28,8 @@ namespace AirAsrClient
             sound = true;
             usePolish = false;
             useVocab = false;
-            capsuleX = -1;
-            capsuleY = -1;
+            capsuleRelX = -1;
+            capsuleRelY = -1;
         }
     }
 

@@ -34,6 +34,7 @@ namespace AirAsrClient
             public string Text;
             public string WriteMethod;
             public string App;
+            public string HistoryText;  // 留在剪貼簿歷程記錄的文字：單次是這段，即時是這次到目前為止的全文
         }
 
         // 一段要送去單次轉寫的錄音，只放在記憶體、不寫硬碟。
@@ -84,6 +85,7 @@ namespace AirAsrClient
         private bool _realtimeGotText;      // 這次是否已經輸出過文字
         private string _realtimeCloseError; // 結束等待期間收到的錯誤，等收尾時一併處理
         private string _pendingInterim = ""; // 目前這一句還沒定稿的預覽文字
+        private string _realtimeText = "";  // 這次已經輸出的全文，剪貼簿歷程記錄留這一份
         private Recording _closing;         // 收尾中、可能要改用單次的整段錄音
         private GoogleLiveClient _closingClient; // 收尾中的連線，按 Esc 時直接中斷
 
@@ -108,10 +110,10 @@ namespace AirAsrClient
             _cache = cache;
             _uiDispatcher = uiDispatcher;
             _settledAt = Environment.TickCount;
-            _capsule = new CapsuleForm(delegate(int x, int y)
+            _capsule = new CapsuleForm(delegate(double x, double y)
             {
-                _config.capsuleX = x;
-                _config.capsuleY = y;
+                _config.capsuleRelX = x;
+                _config.capsuleRelY = y;
                 LocalStore.SaveConfig(_config);
             });
             _capsule.Clicked += OnCapsuleClicked;
@@ -123,6 +125,8 @@ namespace AirAsrClient
 
             _pasteThread = new Thread(RunPasteLoop);
             _pasteThread.IsBackground = true;
+            // 剪貼簿歷程記錄（WinRT）在這條執行緒上呼叫
+            _pasteThread.SetApartmentState(ApartmentState.STA);
             _pasteThread.Start();
         }
 
@@ -172,12 +176,7 @@ namespace AirAsrClient
 
         private string ResolveSingleSource()
         {
-            string local = (_config.singleSource ?? "").Trim().ToLowerInvariant();
-            if (local == "groq" || local == "google" || local == "mistral")
-            {
-                return local;
-            }
-            return "groq";
+            return Providers.NormalizeSingleSource(_config.singleSource);
         }
 
         private bool SingleSourceReady()
@@ -258,14 +257,14 @@ namespace AirAsrClient
                 if (realtime)
                 {
                     _state = State.ListeningRealtime;
-                    _capsule.ShowListening(true, _config.capsuleX, _config.capsuleY);
+                    _capsule.ShowListening(true, _config.capsuleRelX, _config.capsuleRelY);
                     // 先開始連線；連線就緒前收到的音訊會排隊，所以一開始講的話不會漏掉
                     StartRealtimeSession();
                 }
                 else
                 {
                     _state = State.ListeningSingle;
-                    _capsule.ShowListening(false, _config.capsuleX, _config.capsuleY);
+                    _capsule.ShowListening(false, _config.capsuleRelX, _config.capsuleRelY);
                 }
 
                 _capture.Start();
@@ -318,7 +317,7 @@ namespace AirAsrClient
             try
             {
                 _state = State.TestRecording;
-                _capsule.ShowListening(false, _config.capsuleX, _config.capsuleY);
+                _capsule.ShowListening(false, _config.capsuleRelX, _config.capsuleRelY);
                 _capture.Start();
                 _startedAt = DateTime.UtcNow;
                 _maxTimer.Start();
@@ -363,7 +362,7 @@ namespace AirAsrClient
             SoundPlayer player = new SoundPlayer(new MemoryStream(AudioCapture.WrapPcmAsWav(pcm)));
             _testPlayer = player;
             _state = State.TestPlayback;
-            _capsule.ShowListening(false, _config.capsuleX, _config.capsuleY);
+            _capsule.ShowListening(false, _config.capsuleRelX, _config.capsuleRelY);
             _startedAt = DateTime.UtcNow;
             int testId = _testId;
 
@@ -479,7 +478,7 @@ namespace AirAsrClient
         // 從等待重送或即時收尾轉成單次送出：換成單次版型並顯示「處理中」
         private void ShowSingleProcessing()
         {
-            _capsule.ShowListening(false, _config.capsuleX, _config.capsuleY);
+            _capsule.ShowListening(false, _config.capsuleRelX, _config.capsuleRelY);
             _capsule.ShowProcessing();
         }
 
@@ -539,7 +538,7 @@ namespace AirAsrClient
                     entry.chars = text.Length;
                     entry.summary = string.Format("{0} 單次聽寫完成", rec.Source);
                     entry.detail = text;
-                    EnqueuePaste(text, writeMethod, entry);
+                    EnqueuePaste(text, writeMethod, entry, text);
                 });
             });
             t.IsBackground = true;
@@ -549,6 +548,7 @@ namespace AirAsrClient
         private void StartRealtimeSession()
         {
             _realtimeGotText = false;
+            _realtimeText = "";
             _realtimeCloseError = null;
             _pendingInterim = "";
 
@@ -598,7 +598,7 @@ namespace AirAsrClient
                     {
                         CleanupLive();
                         _state = State.ListeningSingle;
-                        _capsule.ShowListening(false, _config.capsuleX, _config.capsuleY);
+                        _capsule.ShowListening(false, _config.capsuleRelX, _config.capsuleRelY);
                         AppendInfo("即時連線失敗，這次改用單次轉寫", err, _targetApp);
                         return;
                     }
@@ -637,7 +637,9 @@ namespace AirAsrClient
             entry.chars = text.Length;
             entry.summary = summary;
             entry.detail = text;
-            EnqueuePaste(text, _config.writeMethod, entry);
+            // 每句都蓋掉上一句的話，中間沒貼上的那句會被下一句擠掉，所以歷程記錄留這次的全文
+            _realtimeText += text;
+            EnqueuePaste(text, _config.writeMethod, entry, _realtimeText);
         }
 
         // 斷線或收尾時還有沒等到定稿的預覽文字：收到什麼就貼什麼，不讓最後一句消失
@@ -790,7 +792,7 @@ namespace AirAsrClient
         }
 
         // 轉寫結果在這裡（UI 執行緒）就寫進紀錄，順序與錯誤紀錄一致；就算貼上卡住或失敗，紀錄裡也已經有文字
-        private void EnqueuePaste(string text, string writeMethod, LogEntry entry)
+        private void EnqueuePaste(string text, string writeMethod, LogEntry entry, string historyText)
         {
             if (_disposed || string.IsNullOrWhiteSpace(text)) return;
             LogStore.Append(entry);
@@ -800,6 +802,7 @@ namespace AirAsrClient
             job.Text = text;
             job.WriteMethod = writeMethod;
             job.App = entry.app;
+            job.HistoryText = historyText;
             _pasteQueue.Enqueue(job);
             try { _pasteSignal.Set(); } catch { }
         }
@@ -813,15 +816,25 @@ namespace AirAsrClient
                 {
                     if (_disposed) return;
 
-                    PasteStatus status = PasteInjector.InjectText(job.Text, job.WriteMethod);
+                    PasteStatus status = PasteInjector.InjectText(job.Text, job.WriteMethod, job.HistoryText);
                     if (status == PasteStatus.Success || _disposed) continue;
                     if (!_uiDispatcher.IsHandleCreated || _uiDispatcher.IsDisposed) continue;
 
                     string app = job.App;
                     try
                     {
+                        if (status == PasteStatus.RestoreFailed)
+                        {
+                            // 已經貼上，不打斷畫面，只寫紀錄
+                            _uiDispatcher.BeginInvoke((Action)delegate
+                            {
+                                AppendInfo("剪貼簿沒有還原", "剪貼簿被其他程式占用超過 1 秒，現在是轉寫文字；原本的內容可從 Win+V 找回", app);
+                            });
+                            continue;
+                        }
                         // 文字已經在轉寫紀錄裡，這裡只記一筆貼上失敗
-                        _uiDispatcher.BeginInvoke((Action)delegate { ShowError(DictError.PasteFailed(), app); });
+                        DictError err = DictError.FromPaste(status);
+                        _uiDispatcher.BeginInvoke((Action)delegate { ShowError(err, app); });
                     }
                     catch
                     {
@@ -832,11 +845,11 @@ namespace AirAsrClient
             }
         }
 
-        // 清掉記住的位置，下次（或正在顯示的）膠囊回到主螢幕底部置中
+        // 清掉記住的位置，下次（或正在顯示的）膠囊回到所在螢幕的底部置中
         public void ResetCapsulePosition()
         {
-            _config.capsuleX = -1;
-            _config.capsuleY = -1;
+            _config.capsuleRelX = -1;
+            _config.capsuleRelY = -1;
             LocalStore.SaveConfig(_config);
             _capsule.ResetPosition();
         }
@@ -872,14 +885,14 @@ namespace AirAsrClient
                 _pendingCapsuleText = DictError.KeptCapsuleText;
             }
             _showingPending = false;
-            _capsule.ShowError(err.CapsuleText, _config.capsuleX, _config.capsuleY);
+            _capsule.ShowError(err.CapsuleText, _config.capsuleRelX, _config.capsuleRelY);
         }
 
         private void ShowPendingCapsule(string text)
         {
             _pendingCapsuleText = string.IsNullOrEmpty(text) ? DictError.KeptCapsuleText : text;
             _showingPending = true;
-            _capsule.ShowError(_pendingCapsuleText, _config.capsuleX, _config.capsuleY, 0);
+            _capsule.ShowError(_pendingCapsuleText, _config.capsuleRelX, _config.capsuleRelY, 0);
         }
 
         // 回到待機、本來要收起膠囊時：忙碌中有延後的錯誤就顯示出來，否則收起
@@ -890,7 +903,7 @@ namespace AirAsrClient
             if (deferred != null)
             {
                 _showingPending = false;
-                _capsule.ShowError(deferred.CapsuleText, _config.capsuleX, _config.capsuleY);
+                _capsule.ShowError(deferred.CapsuleText, _config.capsuleRelX, _config.capsuleRelY);
                 return;
             }
             _capsule.HideCapsule();

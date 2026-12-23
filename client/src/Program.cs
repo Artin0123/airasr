@@ -13,24 +13,6 @@ namespace AirAsrClient
         [DllImport("user32.dll")]
         private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
-        [DllImport("user32.dll")]
-        private static extern bool SetProcessDPIAware();
-
-        private static void EnablePerMonitorDpi()
-        {
-            try
-            {
-                if (!SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2))
-                {
-                    SetProcessDPIAware();
-                }
-            }
-            catch
-            {
-                try { SetProcessDPIAware(); } catch { }
-            }
-        }
-
         [STAThread]
         private static void Main()
         {
@@ -43,7 +25,7 @@ namespace AirAsrClient
                 }
 
                 ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2
-                EnablePerMonitorDpi();
+                SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 

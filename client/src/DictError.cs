@@ -20,31 +20,65 @@ namespace AirAsrClient
         // 暫時性失敗：膠囊直接停在「…，按快捷鍵重送，點此放棄」；其他錯誤先顯示原因，錄音一樣保留
         public readonly bool Retryable;
 
-        private DictError(string message, string detail, bool retryable, bool seeLog)
+        private DictError(string message, string detail, bool retryable, string capsuleText)
         {
             Message = message;
             Detail = (detail ?? "").Trim();
             if (Detail == Message) Detail = "";
             Retryable = retryable;
-            if (retryable) CapsuleText = message + ResendHint;
-            else if (seeLog) CapsuleText = message + SeeLogHint;
-            else CapsuleText = message;
+            CapsuleText = capsuleText;
         }
 
-        public static DictError NotSynced() { return new DictError("尚未同步雲端設定", null, false, false); }
-        public static DictError NoSource() { return new DictError("尚未設定轉寫來源", null, false, false); }
-        public static DictError NoRealtimeSource() { return new DictError("尚未設定即時轉寫來源", null, false, false); }
-        public static DictError MicFailed(string detail) { return new DictError("無法開啟麥克風", detail, false, false); }
-        public static DictError Auth(string detail) { return new DictError("金鑰無效或沒有權限", detail, false, false); }
-        public static DictError RateLimited(string detail) { return new DictError("服務忙碌", detail, true, false); }
-        public static DictError Timeout(string detail) { return new DictError("連線逾時", detail, true, false); }
-        public static DictError Network(string detail) { return new DictError("網路連線失敗", detail, true, false); }
-        public static DictError Server(string detail) { return new DictError("服務暫時異常", detail, true, false); }
-        public static DictError Transcribe(string detail) { return new DictError("轉寫失敗", detail, false, true); }
-        public static DictError Realtime(string detail) { return new DictError("即時連線失敗", detail, false, true); }
-        public static DictError PasteFailed() { return new DictError("貼上失敗，文字已留在剪貼簿", null, false, false); }
-        // 傳送中按 Esc：不是錯誤，但處理方式相同，錄音留著等使用者決定
-        public static DictError Cancelled() { return new DictError("已取消傳送", null, true, false); }
+        // 一般錯誤：只顯示原因
+        private static DictError Plain(string message, string detail)
+        {
+            return new DictError(message, detail, false, message);
+        }
 
+        // 原因在紀錄裡：膠囊提示去看紀錄
+        private static DictError SeeLog(string message, string detail)
+        {
+            return new DictError(message, detail, false, message + SeeLogHint);
+        }
+
+        // 暫時性失敗：錄音保留，膠囊停在「…，按快捷鍵重送，點此放棄」
+        private static DictError Resendable(string message, string detail)
+        {
+            return new DictError(message, detail, true, message + ResendHint);
+        }
+
+        public static DictError NotSynced() { return Plain("尚未同步雲端設定", null); }
+        public static DictError NoSource() { return Plain("尚未設定轉寫來源", null); }
+        public static DictError NoRealtimeSource() { return Plain("尚未設定即時轉寫來源", null); }
+        public static DictError MicFailed(string detail) { return Plain("無法開啟麥克風", detail); }
+        public static DictError Auth(string detail) { return Plain("金鑰無效或沒有權限", detail); }
+        public static DictError RateLimited(string detail) { return Resendable("服務忙碌", detail); }
+        public static DictError Timeout(string detail) { return Resendable("連線逾時", detail); }
+        public static DictError Network(string detail) { return Resendable("網路連線失敗", detail); }
+        public static DictError Server(string detail) { return Resendable("服務暫時異常", detail); }
+        public static DictError Transcribe(string detail) { return SeeLog("轉寫失敗", detail); }
+        public static DictError Realtime(string detail) { return SeeLog("即時連線失敗", detail); }
+        // 貼上失敗不另外保留：文字在剪貼簿（與剪貼簿歷程記錄第一筆），轉寫紀錄裡也有全文
+        public static DictError PasteFailed(string detail) { return Plain("貼上失敗，文字已留在剪貼簿", detail); }
+        public static DictError PasteClipboardFailed(string detail) { return Plain("貼上失敗，剪貼簿無法使用", detail); }
+        // 傳送中按 Esc：不是錯誤，但處理方式相同，錄音留著等使用者決定
+        public static DictError Cancelled() { return Resendable("已取消傳送", null); }
+
+        // 貼上明確失敗的原因。參數不是字串，所以不是 public（反射測試只呼叫 public 工廠）
+        internal static DictError FromPaste(PasteStatus status)
+        {
+            switch (status)
+            {
+                case PasteStatus.ClipboardFailed:
+                    return PasteClipboardFailed("剪貼簿被其他程式占用或無法寫入，原本的剪貼簿內容沒有變動；文字可從紀錄分頁複製");
+                case PasteStatus.ElevatedFallback:
+                    return PasteFailed("目標視窗以系統管理員權限執行，無法模擬按鍵");
+                case PasteStatus.ModifiersHeld:
+                    return PasteFailed(string.Format(
+                        "Ctrl、Shift、Alt 或 Win 超過 {0} 秒沒有放開", PasteInjector.ModifierWaitMs / 1000));
+                default:
+                    return PasteFailed("系統拒絕模擬按鍵（例如鎖定畫面或 UAC 視窗在前景）");
+            }
+        }
     }
 }

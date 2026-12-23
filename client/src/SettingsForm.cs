@@ -68,6 +68,29 @@ namespace AirAsrClient
         [DllImport("user32.dll")]
         private static extern short GetKeyState(int nVirtKey);
 
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SCROLLINFO
+        {
+            public uint cbSize;
+            public uint fMask;
+            public int nMin;
+            public int nMax;
+            public uint nPage;
+            public int nPos;
+            public int nTrackPos;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetScrollInfo(IntPtr hwnd, int nBar, ref SCROLLINFO lpsi);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        private const int SB_VERT = 1;
+        private const uint SIF_RANGE = 0x1, SIF_PAGE = 0x2, SIF_POS = 0x4;
+        private const int EM_LINESCROLL = 0x00B6;
+        private const int EM_GETFIRSTVISIBLELINE = 0x00CE;
+
         private readonly LocalConfig _config;
         private CloudCache _cache;
         private readonly DictationController _controller;
@@ -130,13 +153,13 @@ namespace AirAsrClient
             BuildUi();
             LoadConfigToUi();
             RefreshCloudSummary();
-            RefreshLogs();
+            RefreshLogs(true);
 
             _controller.OnLogsUpdated += delegate
             {
                 if (IsHandleCreated && !IsDisposed)
                 {
-                    BeginInvoke((Action)RefreshLogs);
+                    BeginInvoke((Action)delegate { RefreshLogs(false); });
                 }
             };
         }
@@ -178,23 +201,16 @@ namespace AirAsrClient
 
         private static void ApplyDarkTitleBar(IntPtr hwnd)
         {
-            try
-            {
-                int dark = 1;
-                if (DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int)) != 0)
-                {
-                    DwmSetWindowAttribute(hwnd, 19, ref dark, sizeof(int));
-                }
-                int black = 0x00000000;
-                DwmSetWindowAttribute(hwnd, 34, ref black, sizeof(int)); // DWMWA_BORDER_COLOR
-                DwmSetWindowAttribute(hwnd, 35, ref black, sizeof(int)); // DWMWA_CAPTION_COLOR
-            }
-            catch { }
+            int dark = 1;
+            DwmSetWindowAttribute(hwnd, 20, ref dark, sizeof(int));
+            int black = 0x00000000;
+            DwmSetWindowAttribute(hwnd, 34, ref black, sizeof(int)); // DWMWA_BORDER_COLOR
+            DwmSetWindowAttribute(hwnd, 35, ref black, sizeof(int)); // DWMWA_CAPTION_COLOR
         }
 
         private static void ApplyDarkScrollBar(IntPtr hwnd)
         {
-            try { SetWindowTheme(hwnd, "DarkMode_Explorer", null); } catch { }
+            SetWindowTheme(hwnd, "DarkMode_Explorer", null);
         }
 
         protected override void WndProc(ref Message m)
@@ -275,7 +291,7 @@ namespace AirAsrClient
             _tabSettingsBtn.ForeColor = showSettings ? Theme.Text : Theme.Muted;
             _tabLogsBtn.BackColor = showSettings ? Theme.Surface : Theme.Bg;
             _tabLogsBtn.ForeColor = showSettings ? Theme.Muted : Theme.Text;
-            if (!showSettings) RefreshLogs();
+            if (!showSettings) RefreshLogs(true);
         }
 
         private void BuildSettingsPage(Panel page)
@@ -358,7 +374,7 @@ namespace AirAsrClient
             AddFormRow(grid, row++, "聽寫模式", modeRow);
 
             // 單次來源（本地儲存）
-            _singleSourceCombo = MakeCombo("groq", "google", "mistral");
+            _singleSourceCombo = MakeCombo(Providers.SingleSourceNames);
             AddFormRow(grid, row++, "單次來源", _singleSourceCombo);
 
             // 快捷鍵
@@ -664,10 +680,7 @@ namespace AirAsrClient
                 _realtimeRadio.Checked = string.Equals(_config.dictMode, "realtime", StringComparison.OrdinalIgnoreCase);
                 _singleRadio.Checked = !_realtimeRadio.Checked;
 
-                string src = _config.singleSource ?? "";
-                if (string.Equals(src, "google", StringComparison.OrdinalIgnoreCase)) _singleSourceCombo.SelectedIndex = 1;
-                else if (string.Equals(src, "mistral", StringComparison.OrdinalIgnoreCase)) _singleSourceCombo.SelectedIndex = 2;
-                else _singleSourceCombo.SelectedIndex = 0;
+                _singleSourceCombo.SelectedIndex = Array.IndexOf(Providers.SingleSourceNames, Providers.NormalizeSingleSource(_config.singleSource));
                 ApplyDictModeToOptions();
 
                 _hotkeyBox.Text = string.IsNullOrWhiteSpace(_config.hotkey) ? "Right Ctrl" : _config.hotkey;
@@ -693,9 +706,8 @@ namespace AirAsrClient
             _config.authToken = _authTokenBox.Text.Trim();
             _config.dictMode = _realtimeRadio.Checked ? "realtime" : "single";
             ApplyDictModeToOptions();
-            if (_singleSourceCombo.SelectedIndex == 1) _config.singleSource = "google";
-            else if (_singleSourceCombo.SelectedIndex == 2) _config.singleSource = "mistral";
-            else _config.singleSource = "groq";
+            int srcIndex = _singleSourceCombo.SelectedIndex;
+            _config.singleSource = Providers.SingleSourceNames[srcIndex >= 0 ? srcIndex : 0];
             if (_writeMethodCombo.SelectedIndex == 1) _config.writeMethod = "ctrlshiftv";
             else if (_writeMethodCombo.SelectedIndex == 2) _config.writeMethod = "shiftinsert";
             else _config.writeMethod = "ctrlv";
@@ -840,8 +852,7 @@ namespace AirAsrClient
 
             DateTime dt = LogStore.FromUnixMs(_cache.syncedAt);
 
-            string singleName = string.IsNullOrWhiteSpace(_config.singleSource) ? "groq" : _config.singleSource;
-            _summaryLabel.Text = string.Format("已同步 {0:MM-dd HH:mm} · 單次：{1} · 即時：google", dt, singleName);
+            _summaryLabel.Text = string.Format("已同步 {0:MM-dd HH:mm}，{1}", dt, Providers.DescribeCloudSources(_cache.settings));
         }
 
         // 試錄走膠囊：計時、音量條、回放進度都看膠囊，按鈕只在進行中停用
@@ -855,8 +866,13 @@ namespace AirAsrClient
             if (started) _micTestBtn.Available = false;
         }
 
-        public void RefreshLogs()
+        // 最新的在最下面。打開視窗、切到紀錄分頁時捲到底；有新紀錄進來時，原本停在最底下才跟著捲，
+        // 往上翻在看舊紀錄時維持原本的位置。反白一律保留（換掉 Text 會清掉反白並跳回頂端，所以記下來再放回去）。
+        // 分頁沒顯示時不重組全文，切過來時會整個重新整理
+        public void RefreshLogs(bool scrollToEnd)
         {
+            if (!scrollToEnd && !_logsPage.Visible) return;
+
             List<LogEntry> entries = LogStore.LoadAndPrune();
             LogStats stats = LogStore.ComputeStats(entries);
 
@@ -870,7 +886,42 @@ namespace AirAsrClient
             }
 
             _logsBox.ForeColor = Theme.Text;
+            // 視窗還沒建立（啟動時）：沒有位置可保留，切到分頁時會捲到底
+            if (!_logsBox.IsHandleCreated)
+            {
+                _logsBox.Text = LogStore.FormatEntries(entries);
+                return;
+            }
+
+            bool follow = scrollToEnd || IsLogsAtBottom();
+            int firstLine = FirstVisibleLogLine();
+            int selStart = _logsBox.SelectionStart;
+            int selLength = _logsBox.SelectionLength;
+
             _logsBox.Text = LogStore.FormatEntries(entries);
+
+            int len = _logsBox.TextLength;
+            _logsBox.SelectionStart = Math.Min(selStart, len);
+            _logsBox.SelectionLength = Math.Min(selLength, len - _logsBox.SelectionStart);
+            // 捲動的單位是畫面上的行（含自動換行），和 EM_GETFIRSTVISIBLELINE、GetLineFromCharIndex 相同；超出範圍會停在底
+            int target = follow ? _logsBox.GetLineFromCharIndex(len) : firstLine;
+            SendMessage(_logsBox.Handle, EM_LINESCROLL, IntPtr.Zero, new IntPtr(target - FirstVisibleLogLine()));
+        }
+
+        private int FirstVisibleLogLine()
+        {
+            return (int)SendMessage(_logsBox.Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero);
+        }
+
+        // 沒有捲軸（內容放得下）也算在最底下
+        private bool IsLogsAtBottom()
+        {
+            SCROLLINFO si = new SCROLLINFO();
+            si.cbSize = (uint)Marshal.SizeOf(typeof(SCROLLINFO));
+            si.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
+            if (!GetScrollInfo(_logsBox.Handle, SB_VERT, ref si)) return true;
+            // 範圍單位是行，nMax 是最後一行的編號：最後一行在畫面內時 nPos + nPage 會超過 nMax
+            return si.nPage == 0 || si.nPos + (int)si.nPage > si.nMax;
         }
     }
 }

@@ -9,7 +9,7 @@
 - **雙端整合架構**：雲端採用 Cloudflare Pages Advanced Mode（Hono + Preact + Zod + Workers KV），桌面端採用 Windows 內建 `csc.exe` 編譯的單一執行檔 `airasr-client.exe`，零外部 SDK 或執行期相依。
 - **多供應商轉寫與即時串流**：單次轉寫支援 `groq`、`google`、`mistral`；桌面端另支援 `google` Gemini Live WSS 即時串流聽寫，收到句級定稿即時逐段貼上，若連線尚未就緒前失敗則自動切回單次轉寫不中斷錄音。
 - **GDI+ 懸浮膠囊與全域快捷鍵**：桌面端內建可拖曳、記憶座標、支援 Per-Monitor DPI 的懸浮膠囊（單次 `150×48`、即時 `360×82`、錯誤提示 `300×48`），搭配 Raw Input 全域切換快捷鍵（預設 `Right Ctrl`，嚴格區分左右鍵、固定 60 秒上限、`Esc` 取消）。
-- **智慧貼上與容錯機制**：提供 `Ctrl+V`、`Ctrl+Shift+V`、`Shift+Insert` 三種寫入方式，貼上前自動偵測提權視窗（UIPI）並備份還原原剪貼簿；失敗時保留文字於剪貼簿，單次傳送失敗或取消亦將錄音保留於記憶體以支援一鍵重送。
+- **智慧貼上與容錯機制**：提供 `Ctrl+V`、`Ctrl+Shift+V`、`Shift+Insert` 三種寫入方式，貼上前自動偵測提權視窗（UIPI）並備份還原原剪貼簿；貼上失敗時保留文字於剪貼簿，並在 Win+V 剪貼簿歷程記錄只留最新一筆轉寫結果作為兜底；單次傳送失敗或取消亦將錄音保留於記憶體以支援一鍵重送。
 - **瀏覽器端大檔靜音切塊**：網頁端對 `<= 12 MB` 常見格式（`.mp3` / `.wav` / `.m4a` / `.ogg` / `.flac`）直接原檔透傳；超過 12 MB 時由瀏覽器 Web Audio API 解碼為 16 kHz mono WAV，依每段 6 分鐘三段靜音窗自動找點切塊並即時追加結果。
 - **統一深色繁體中文介面**：網頁與 WinForms 共用深色主題配色，且各端偏好開關存於本地（瀏覽器 `localStorage` / 桌面 `local_config.json`），零額外 KV 寫入消耗。
 
@@ -77,11 +77,11 @@ npm run dev
 
 ### 2. 安裝 Windows 桌面客戶端
 
-系統需求：**Windows 10 1803 或以上**（使用系統內建 `tar.exe` 與 `.NET Framework 4.x csc.exe`，免安裝 .NET SDK）。
+系統需求：**Windows 10 1809 或以上**（使用系統內建 `tar.exe` 與 `.NET Framework 4.x csc.exe`，免安裝 .NET SDK）。
 
 #### 單行指令安裝／更新（PowerShell）
 
-在任意資料夾執行以下指令，會自動下載原始碼並於目前目錄下的 `.\airasr\` 編譯出 `airasr-client.exe`；重複執行即可原地更新，並保留同目錄下的 `local_config.json`、`cloud_cache.json` 與 `logs.jsonl`：
+在任意資料夾執行以下指令，會自動下載原始碼並於目前目錄下的 `.\airasr\` 編譯出 `airasr-client.exe`；重複執行即可原地更新，並保留同目錄下的 `local_config.json`、`cloud_cache.json`、`clipboard_history.json` 與 `logs.jsonl`：
 
 ```powershell
 irm https://raw.githubusercontent.com/Artin0123/airasr/master/client/build.ps1 | iex

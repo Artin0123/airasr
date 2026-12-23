@@ -155,7 +155,7 @@ namespace AirAsrClient
             return minor > 0 ? text + " " + minor + " " + minorUnit : text;
         }
 
-        // 紀錄分頁的全文，新的在上。即時模式同一次的多句合成一段：一行標題，底下依序列出每一句
+        // 紀錄分頁的全文，照時間由上往下，最新的在最下面。即時模式同一次的多句合成一段：一行標題，底下依序列出每一句
         // 同一次的各句不一定相鄰（中間可能夾著貼上失敗之類的錯誤），所以先依 session 收集，
         // 整段放在這次最後一句的位置；錯誤與其他紀錄照時間排在各自的位置
         public static string FormatEntries(List<LogEntry> entries)
@@ -175,13 +175,13 @@ namespace AirAsrClient
             }
 
             StringBuilder sb = new StringBuilder();
-            HashSet<long> printed = new HashSet<long>();
-            for (int i = entries.Count - 1; i >= 0; i--)
+            for (int i = 0; i < entries.Count; i++)
             {
                 LogEntry e = entries[i];
                 if (IsTranscript(e) && IsRealtime(e))
                 {
-                    if (printed.Add(e.session)) AppendRealtimeGroup(sb, sessions[e.session]);
+                    List<LogEntry> group = sessions[e.session];
+                    if (ReferenceEquals(e, group[group.Count - 1])) AppendRealtimeGroup(sb, group);
                 }
                 else if (IsTranscript(e))
                 {

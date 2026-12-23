@@ -71,6 +71,29 @@ namespace AirAsrClient
                    !string.IsNullOrWhiteSpace(cfg.model);
         }
 
+        // 單次來源，順序同設定頁下拉選單；第一個是預設值
+        public static readonly string[] SingleSourceNames = { "groq", "google", "mistral" };
+
+        // 本機設定的單次來源正規化成上面其中一個，不認得的用預設值
+        public static string NormalizeSingleSource(string name)
+        {
+            string s = (name ?? "").Trim().ToLowerInvariant();
+            return Array.IndexOf(SingleSourceNames, s) >= 0 ? s : SingleSourceNames[0];
+        }
+
+        // 設定頁雲端摘要的來源部分：列出同步下來、網址金鑰模型都齊全的來源，和開始聽寫前的檢查用同一套標準
+        public static string DescribeCloudSources(CloudSettings settings)
+        {
+            List<string> ready = new List<string>();
+            foreach (string name in SingleSourceNames)
+            {
+                if (IsSingleSourceReady(settings, name)) ready.Add(name);
+            }
+            string single = ready.Count > 0 ? "單次已設定 " + string.Join("、", ready) : "單次未設定";
+            string realtime = IsRealtimeSourceReady(settings) ? "即時已設定" : "即時未設定";
+            return single + "，" + realtime;
+        }
+
         // 轉寫時的例外對應到膠囊錯誤。HttpClient 逾時與使用者按 Esc 都是 OperationCanceledException（含 TaskCanceledException），
         // 用 token 是否被取消分辨；按 Esc 時連線已在本機中斷，呼叫端會丟掉這個結果
         internal static DictError ErrorFromException(Exception ex, bool cancelledByUser, string secret)

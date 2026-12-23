@@ -7,12 +7,15 @@ using System.Threading;
 
 namespace AirAsrClient
 {
+    // 只有明確知道沒貼上的情況才算失敗；按鍵送出後目標程式有沒有收下，系統不會告訴我們，一律當成功
     public enum PasteStatus
     {
         Success,
-        ElevatedFallback,
-        ClipboardFailed,
-        ModifiersHeld
+        ElevatedFallback,   // 前景是系統管理員權限的視窗，模擬按鍵會被擋：文字留在剪貼簿
+        ClipboardFailed,    // 剪貼簿被占用或寫不進去：文字不在剪貼簿，原本的內容不動
+        ModifiersHeld,      // 修飾鍵一直沒放開：文字留在剪貼簿
+        SendFailed,         // 系統拒絕模擬按鍵（例如鎖定畫面、UAC 視窗在前景）：文字留在剪貼簿
+        RestoreFailed       // 已貼上，但剪貼簿一直被占用，原本的內容沒放回去：剪貼簿現在是轉寫文字
     }
 
     public static class PasteInjector
@@ -106,6 +109,9 @@ namespace AirAsrClient
 
         [DllImport("kernel32.dll")]
         private static extern UIntPtr GlobalSize(IntPtr hMem);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint RegisterClipboardFormat(string lpszFormat);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
@@ -225,26 +231,66 @@ namespace AirAsrClient
             return true;
         }
 
+        // 剪貼簿同一時間只能被一個程式打開，別的程式（剪貼簿工具、遠端桌面的 rdpclip、Office）正在讀寫時會打不開。
+        // 實測本機剛改完剪貼簿後連續打開 30 輪都沒被占過，所以重試只是保險：
+        // 貼上前最多等 OpenRetryMs（等越久貼得越慢）；還原在背景，最多等 RestoreRetryMs
+        private const int OpenRetryMs = 100;
+        private const int RestoreRetryMs = 1000;
+        private const int OpenRetryStepMs = 20;
+
         private static bool TryOpenClipboardWithRetry()
         {
-            for (int i = 0; i < 5; i++)
-            {
-                if (OpenClipboard(IntPtr.Zero)) return true;
-                Thread.Sleep(20);
-            }
-            return false;
+            return TryOpenClipboardWithRetry(OpenRetryMs);
         }
 
-        private static void RestoreClipboard(List<ClipboardFormatData> backup)
+        private static bool TryOpenClipboardWithRetry(int maxWaitMs)
         {
-            if (!TryOpenClipboardWithRetry()) return;
+            for (int waited = 0; ; waited += OpenRetryStepMs)
+            {
+                if (OpenClipboard(IntPtr.Zero)) return true;
+                if (waited >= maxWaitMs) return false;
+                Thread.Sleep(OpenRetryStepMs);
+            }
+        }
+
+        // 加上這個格式（內容不拘）的剪貼簿不會被剪貼簿歷程記錄與雲端剪貼簿收進去
+        private static readonly uint ExcludeFromHistoryFormat = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+
+        // 呼叫前剪貼簿必須已經開啟。放回的是使用者原本的內容，歷程記錄裡本來就有，
+        // 不排除的話會被再記一次（實測：轉寫文字停 1 秒再還原，原本的內容就多一筆重複）
+        private static void WriteBackup(List<ClipboardFormatData> backup)
+        {
+            EmptyClipboard();
+            for (int i = 0; i < backup.Count; i++)
+            {
+                SetClipboardBytes(backup[i].Format, backup[i].Bytes);
+            }
+            if (ExcludeFromHistoryFormat != 0) SetClipboardBytes(ExcludeFromHistoryFormat, new byte[4]);
+        }
+
+        // 把 text 放上剪貼簿（不還原）。呼叫前剪貼簿必須已經關閉
+        private static bool PutText(string text)
+        {
+            if (!TryOpenClipboardWithRetry()) return false;
             try
             {
                 EmptyClipboard();
-                for (int i = 0; i < backup.Count; i++)
-                {
-                    SetClipboardBytes(backup[i].Format, backup[i].Bytes);
-                }
+                return SetClipboardBytes(CF_UNICODETEXT, Encoding.Unicode.GetBytes(text + "\0"));
+            }
+            finally
+            {
+                CloseClipboard();
+            }
+        }
+
+        // 回傳是否放回去了
+        private static bool RestoreClipboard(List<ClipboardFormatData> backup)
+        {
+            if (!TryOpenClipboardWithRetry(RestoreRetryMs)) return false;
+            try
+            {
+                WriteBackup(backup);
+                return true;
             }
             finally
             {
@@ -262,7 +308,8 @@ namespace AirAsrClient
             return input;
         }
 
-        private static void SendPasteKeys(string writeMethod)
+        // 回傳系統是否收下全部按鍵
+        private static bool SendPasteKeys(string writeMethod)
         {
             const ushort VK_SHIFT = 0x10;
             const ushort VK_CONTROL = 0x11;
@@ -303,7 +350,7 @@ namespace AirAsrClient
                 };
             }
 
-            SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+            return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) == (uint)inputs.Length;
         }
 
         [DllImport("user32.dll")]
@@ -336,7 +383,14 @@ namespace AirAsrClient
             return true;
         }
 
-        public static PasteStatus InjectText(string text, string writeMethod)
+        [DllImport("user32.dll")]
+        private static extern uint GetClipboardSequenceNumber();
+
+        // 貼上後等目標程式讀走剪貼簿的時間
+        private const int PasteSettleMs = 120;
+
+        // historyText：要留在剪貼簿歷程記錄（Win+V）第一筆的文字，貼上成功與否都留，貼錯地方時可以從那裡拿回來
+        public static PasteStatus InjectText(string text, string writeMethod, string historyText)
         {
             if (string.IsNullOrEmpty(text)) return PasteStatus.Success;
 
@@ -348,24 +402,22 @@ namespace AirAsrClient
             bool released = WaitUntil(delegate { return !AnyModifierHeld(); }, ModifierWaitMs, 10);
             // 等待期間前景視窗可能換了，提權判斷放在等待之後
             bool elevated = IsForegroundElevated();
-            bool keepOnClipboard = elevated || !released;
 
             if (!TryOpenClipboardWithRetry())
             {
                 return PasteStatus.ClipboardFailed;
             }
 
-            List<ClipboardFormatData> backup = null;
+            // 一律先備份：寫入轉寫文字失敗時要放回去，不讓使用者的剪貼簿因為這次失敗而清空。
+            // 文字要留在剪貼簿的情況（提權視窗、修飾鍵沒放開、按鍵送不出去）只是不還原
+            List<ClipboardFormatData> backup;
             try
             {
-                if (!keepOnClipboard)
-                {
-                    backup = BackupClipboard();
-                }
-
+                backup = BackupClipboard();
                 EmptyClipboard();
                 if (!SetClipboardBytes(CF_UNICODETEXT, utf16))
                 {
+                    WriteBackup(backup);
                     return PasteStatus.ClipboardFailed;
                 }
             }
@@ -373,27 +425,38 @@ namespace AirAsrClient
             {
                 CloseClipboard();
             }
+            // 還原前剪貼簿若被別人改過（使用者在等待中複製了新東西），就不還原，以免蓋掉
+            uint ours = GetClipboardSequenceNumber();
 
-            if (elevated)
+            // 文字留在剪貼簿讓使用者自己貼（高權限視窗會擋模擬按鍵；修飾鍵一直沒放開；按鍵沒送出去），歷程記錄也留這段
+            PasteStatus failed = PasteStatus.Success;
+            if (elevated) failed = PasteStatus.ElevatedFallback;
+            else if (!released) failed = PasteStatus.ModifiersHeld;
+            else
             {
-                // 高權限視窗：保留轉寫文字於剪貼簿，不還原
-                return PasteStatus.ElevatedFallback;
+                Thread.Sleep(25);
+                if (!SendPasteKeys(writeMethod)) failed = PasteStatus.SendFailed;
             }
-            if (!released)
+            if (failed != PasteStatus.Success)
             {
-                // 修飾鍵一直沒放開：不送按鍵，文字留在剪貼簿讓使用者自己貼
-                return PasteStatus.ModifiersHeld;
-            }
-
-            Thread.Sleep(25);
-            SendPasteKeys(writeMethod);
-            Thread.Sleep(120);
-
-            if (backup != null)
-            {
-                RestoreClipboard(backup);
+                if (ClipboardHistory.IsEnabled()) ClipboardHistory.KeepLatest(text);
+                return failed;
             }
 
+            Thread.Sleep(PasteSettleMs);
+            if (ClipboardHistory.IsEnabled() && GetClipboardSequenceNumber() == ours)
+            {
+                // 即時模式歷程記錄留這次的全文：貼完這一句再換成全文，讓歷程記錄記下
+                string keep = string.IsNullOrEmpty(historyText) ? text : historyText;
+                bool placed = keep == text || PutText(keep);
+                if (placed)
+                {
+                    if (keep != text) ours = GetClipboardSequenceNumber();
+                    ClipboardHistory.KeepLatest(keep);
+                }
+            }
+
+            if (GetClipboardSequenceNumber() == ours && !RestoreClipboard(backup)) return PasteStatus.RestoreFailed;
             return PasteStatus.Success;
         }
     }

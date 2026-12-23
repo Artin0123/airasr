@@ -85,6 +85,27 @@ namespace AirAsrClient
                 AssertEqual("err key=*** url=***", masked, "masked output");
             });
 
+            Run("Providers.DescribeCloudSources lists only fully configured sources", delegate
+            {
+                CloudSettings s = new CloudSettings();
+                AssertEqual("單次未設定，即時未設定", Providers.DescribeCloudSources(s), "empty");
+
+                s.sources.single.groq.endpoint = "https://g";
+                s.sources.single.groq.key = "k";
+                s.sources.single.groq.model = "m";
+                s.sources.single.mistral.endpoint = "https://m";
+                s.sources.single.mistral.key = "k";
+                s.sources.single.mistral.model = "m";
+                s.sources.single.google.endpoint = "https://x";
+                s.sources.single.google.model = "m";
+                AssertEqual("單次已設定 groq、mistral，即時未設定", Providers.DescribeCloudSources(s), "google without key is skipped");
+
+                s.sources.realtime.google.endpoint = "wss://x";
+                s.sources.realtime.google.key = "k";
+                s.sources.realtime.google.model = "m";
+                AssertEqual("單次已設定 groq、mistral，即時已設定", Providers.DescribeCloudSources(s), "realtime ready");
+            });
+
             Run("Providers.GetSingleSource resolves groq/google/mistral case-insensitively", delegate
             {
                 CloudSettings s = new CloudSettings();
@@ -489,11 +510,115 @@ namespace AirAsrClient
                         Assert(CapsuleForm.ErrorTextFits(g, err.CapsuleText), "too wide: " + err.CapsuleText);
                         checkedCount++;
                     }
-                    Assert(checkedCount >= 13, "found all factories: " + checkedCount);
+                    Assert(checkedCount >= 14, "found all factories: " + checkedCount);
                     Assert(CapsuleForm.ErrorTextFits(g, DictError.KeptCapsuleText), "too wide: " + DictError.KeptCapsuleText);
                 }
                 AssertEqual("", DictError.NoSource().Detail, "no placeholder detail");
                 AssertEqual("", DictError.Transcribe("轉寫失敗").Detail, "detail equal to message is dropped");
+            });
+
+            Run("DictError.FromPaste explains the failure and tells whether the text is on the clipboard", delegate
+            {
+                PasteStatus[] failures = { PasteStatus.ClipboardFailed, PasteStatus.ElevatedFallback, PasteStatus.ModifiersHeld, PasteStatus.SendFailed };
+                foreach (PasteStatus s in failures)
+                {
+                    DictError err = DictError.FromPaste(s);
+                    Assert(!err.Retryable, "not kept for re-paste: " + s);
+                    AssertEqual(err.Message, err.CapsuleText, "capsule shows the message: " + s);
+                    Assert(err.Detail.Length > 0, "detail explains why: " + s);
+                }
+                AssertEqual("貼上失敗，剪貼簿無法使用", DictError.FromPaste(PasteStatus.ClipboardFailed).Message, "not on clipboard");
+                AssertEqual("貼上失敗，文字已留在剪貼簿", DictError.FromPaste(PasteStatus.SendFailed).Message, "on clipboard");
+                Assert(DictError.FromPaste(PasteStatus.ModifiersHeld).Detail.Contains("2 秒"), "modifier wait in seconds");
+            });
+
+            Run("DictError factories keep the capsule kinds apart", delegate
+            {
+                AssertEqual("尚未設定轉寫來源", DictError.NoSource().CapsuleText, "plain");
+                Assert(!DictError.NoSource().Retryable, "plain is not retryable");
+                AssertEqual("轉寫失敗，詳情見紀錄", DictError.Transcribe("x").CapsuleText, "see log");
+                AssertEqual("連線逾時，按快捷鍵重送，點此放棄", DictError.Timeout("x").CapsuleText, "resend");
+                Assert(DictError.Timeout("x").Retryable, "resend is retryable");
+                AssertEqual("", DictError.PasteFailed("貼上失敗，文字已留在剪貼簿").Detail, "detail equal to message is dropped");
+            });
+
+
+            Run("ClipboardHistory deletes only its own old items and unconfirmed texts", delegate
+            {
+                List<string> unconfirmed = new List<string>();
+                ClipboardHistory.AddUnconfirmed(unconfirmed, "甲");
+                ClipboardHistory.AddUnconfirmed(unconfirmed, "甲");
+                ClipboardHistory.AddUnconfirmed(unconfirmed, "");
+                AssertEqual(1, unconfirmed.Count, "duplicates and empty skipped");
+                for (int i = 0; i < 30; i++) ClipboardHistory.AddUnconfirmed(unconfirmed, "句" + i);
+                AssertEqual(20, unconfirmed.Count, "capped");
+                Assert(!unconfirmed.Contains("甲") && unconfirmed.Contains("句29"), "oldest dropped first");
+
+                unconfirmed.Clear();
+                unconfirmed.Add("沒等到");
+                Assert(!ClipboardHistory.ShouldDelete("new", "沒等到", "new", "old", unconfirmed), "never the item just kept");
+                Assert(ClipboardHistory.ShouldDelete("old", "任何內容", "new", "old", unconfirmed), "previous own item by id");
+                Assert(ClipboardHistory.ShouldDelete("x", "沒等到", "new", "old", unconfirmed), "unconfirmed text");
+                Assert(!ClipboardHistory.ShouldDelete("x", "使用者複製的", "new", "old", unconfirmed), "user item kept");
+                Assert(!ClipboardHistory.ShouldDelete("x", null, "new", null, unconfirmed), "non-text kept, no previous id");
+            });
+
+            Run("CapsuleForm relative position keeps edges and center across screens and scales", delegate
+            {
+                Rectangle a = new Rectangle(0, 0, 1920, 1040);          // 100%
+                Rectangle b = new Rectangle(1920, -200, 2560, 1400);    // 150%，在右邊、位置偏上
+                double rx, ry;
+
+                // 預設位置在任何螢幕都在工作區內
+                Point d = CapsuleForm.DefaultAnchor(b, 1.5f);
+                Assert(b.Contains(d), "default inside: " + d);
+
+                // 同一個螢幕來回換算不變
+                Point p = new Point(700, 300);
+                CapsuleForm.ToRelative(p, a, 1f, out rx, out ry);
+                AssertEqual(p, CapsuleForm.FromRelative(rx, ry, a, 1f), "round trip");
+
+                // 貼右下角的，換到別的螢幕還是貼右下角，而且整個即時版型都在工作區內
+                Rectangle ra = CapsuleForm.AnchorRange(a, 1f);
+                CapsuleForm.ToRelative(new Point(ra.Right, ra.Bottom), a, 1f, out rx, out ry);
+                AssertEqual(1.0, rx, "right edge");
+                AssertEqual(1.0, ry, "bottom edge");
+                Point q = CapsuleForm.FromRelative(rx, ry, b, 1.5f);
+                int side = (int)Math.Round((360 - 150) / 2f * 1.5f);
+                AssertEqual(b.Right, q.X + (int)Math.Round(150 * 1.5f) + side, "realtime layout touches right edge");
+                AssertEqual(b.Bottom, q.Y + (int)Math.Round((2 * 48 - 14) * 1.5f), "realtime layout touches bottom");
+
+                // 置中的換螢幕還是置中
+                Point c = new Point(ra.Left + ra.Width / 2, ra.Top + ra.Height / 2);
+                CapsuleForm.ToRelative(c, a, 1f, out rx, out ry);
+                Rectangle rb = CapsuleForm.AnchorRange(b, 1.5f);
+                Point cb = CapsuleForm.FromRelative(rx, ry, b, 1.5f);
+                Assert(Math.Abs(cb.X - (rb.Left + rb.Width / 2)) <= 1 && Math.Abs(cb.Y - (rb.Top + rb.Height / 2)) <= 1, "center stays center: " + cb);
+
+                // 拖出螢幕外放開：收回範圍內
+                CapsuleForm.ToRelative(new Point(-500, 5000), a, 1f, out rx, out ry);
+                AssertEqual(0.0, rx, "clamped left");
+                AssertEqual(1.0, ry, "clamped bottom");
+            });
+
+
+            Run("SoundCue sweep has the right length, peak, and silent edges", delegate
+            {
+                byte[] wav = SoundCue.BuildSweepWav(SoundCue.SweepLowHz, SoundCue.SweepHighHz, SoundCue.SweepMs);
+                int samples = (wav.Length - 44) / 2;
+                AssertEqual(AudioCapture.SampleRate * SoundCue.SweepMs / 1000, samples, "length");
+                int peak = 0;
+                for (int i = 0; i < samples; i++) peak = Math.Max(peak, Math.Abs((int)BitConverter.ToInt16(wav, 44 + 2 * i)));
+                AssertEqual((int)Math.Round(SoundCue.Peak * 32767), peak, "peak volume");
+                AssertEqual(0, (int)BitConverter.ToInt16(wav, 44), "starts silent");
+                Assert(Math.Abs((int)BitConverter.ToInt16(wav, wav.Length - 2)) < 200, "fades out at the end");
+            });
+
+            Run("Providers.NormalizeSingleSource falls back to the first source", delegate
+            {
+                AssertEqual("mistral", Providers.NormalizeSingleSource(" Mistral "), "case and spaces");
+                AssertEqual("groq", Providers.NormalizeSingleSource("whisper"), "unknown");
+                AssertEqual("groq", Providers.NormalizeSingleSource(null), "null");
             });
 
             Run("AudioCapture.RmsToMeterLevel matches the web rmsToMeterPercent", delegate
@@ -639,12 +764,12 @@ namespace AirAsrClient
                 string text = LogStore.FormatEntries(entries);
                 string[] lines = text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
                 AssertEqual(6, lines.Length, "line count: " + text);
-                Assert(lines[0].EndsWith("] 重送單次聽寫 3.2 秒，由 Groq 處理 1.1 秒"), "single header: " + lines[0]);
-                AssertEqual("  你好", lines[1], "single text");
-                Assert(lines[2].EndsWith("] 即時聽寫 5 秒，由 Google 轉寫，貼到 notepad.exe"), "realtime header: " + lines[2]);
-                AssertEqual("  第一句", lines[3], "first sentence in order");
-                AssertEqual("  第二句", lines[4], "second sentence in order");
-                Assert(lines[5].EndsWith("] 尚未設定轉寫來源"), "error header: " + lines[5]);
+                Assert(lines[0].EndsWith("] 尚未設定轉寫來源"), "oldest error on top: " + lines[0]);
+                Assert(lines[1].EndsWith("] 即時聽寫 5 秒，由 Google 轉寫，貼到 notepad.exe"), "realtime header: " + lines[1]);
+                AssertEqual("  第一句", lines[2], "first sentence in order");
+                AssertEqual("  第二句", lines[3], "second sentence in order");
+                Assert(lines[4].EndsWith("] 重送單次聽寫 3.2 秒，由 Groq 處理 1.1 秒"), "newest single at the bottom: " + lines[4]);
+                AssertEqual("  你好", lines[5], "single text");
                 Assert(!text.Contains("[]"), "no empty app brackets");
             });
 
@@ -702,10 +827,10 @@ namespace AirAsrClient
 
                 string[] lines = LogStore.FormatEntries(entries).Replace("\r\n", "\n").TrimEnd('\n').Split('\n');
                 AssertEqual(4, lines.Length, "line count: " + string.Join(" | ", lines));
-                Assert(lines[0].EndsWith("] 即時聽寫 2 秒，由 Google 轉寫"), "session header at its newest entry: " + lines[0]);
-                AssertEqual("  新一", lines[1], "first sentence");
-                AssertEqual("  新二", lines[2], "second sentence stays in the same block");
-                Assert(lines[3].EndsWith("] 貼上失敗，文字已留在剪貼簿"), "error after the block: " + lines[3]);
+                Assert(lines[0].EndsWith("] 貼上失敗，文字已留在剪貼簿"), "error before the block: " + lines[0]);
+                Assert(lines[1].EndsWith("] 即時聽寫 2 秒，由 Google 轉寫"), "session block at its newest entry: " + lines[1]);
+                AssertEqual("  新一", lines[2], "first sentence");
+                AssertEqual("  新二", lines[3], "second sentence stays in the same block");
             });
 
             Run("CapsuleForm.TailOf never splits a surrogate pair", delegate

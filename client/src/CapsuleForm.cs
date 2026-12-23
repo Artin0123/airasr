@@ -71,7 +71,16 @@ namespace AirAsrClient
         private static extern bool DeleteObject(IntPtr hObject);
 
         [DllImport("user32.dll")]
-        private static extern uint GetDpiForWindow(IntPtr hwnd);
+        private static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
+
+        [DllImport("shcore.dll")]
+        private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+        private const uint MONITOR_DEFAULTTONEAREST = 2;
+        private const int MDT_EFFECTIVE_DPI = 0;
 
         // 尺寸為邏輯像素，繪製時乘上 DPI 比例
         private const int SingleW = 150;        // 上方計時膠囊
@@ -135,6 +144,7 @@ namespace AirAsrClient
         private Bitmap _bgCache;
         private string _bgKey;
         private Point _anchor;          // 計時膠囊左上角（螢幕裝置像素）
+        private Rectangle _area;        // 膠囊這次顯示所在螢幕的工作區
         private bool _isRealtime;
         private int _elapsedSeconds;
         private readonly float[] _bars = new float[6];
@@ -145,9 +155,9 @@ namespace AirAsrClient
         private bool _dragMoved;
         private Point _dragStartScreen;
         private Point _dragStartAnchor;
-        private Action<int, int> _onPositionSaved;
+        private Action<double, double> _onPositionSaved;
 
-        public CapsuleForm(Action<int, int> onPositionSaved)
+        public CapsuleForm(Action<double, double> onPositionSaved)
         {
             _onPositionSaved = onPositionSaved;
             FormBorderStyle = FormBorderStyle.None;
@@ -190,30 +200,97 @@ namespace AirAsrClient
             get { return true; }
         }
 
-        // 位置以「上方計時膠囊的左上角」為準（設定檔存的也是這個點），
-        // 所以單次、即時、錯誤三種版型切換時，計時膠囊都停在同一個地方。x、y 小於 0 表示用預設位置。
-        public void PositionAt(int x, int y, bool realtime)
+        // 位置以「上方計時膠囊的左上角」為準，所以單次、即時、錯誤三種版型切換時，計時膠囊都停在同一個地方。
+        // 設定檔存的是相對位置（relX、relY，0～1，見 AnchorRange），小於 0 表示用預設位置。
+        // 從隱藏到顯示時才決定螢幕：目前焦點視窗所在的螢幕；顯示中換版型不換螢幕，膠囊不會跳走
+        public void PositionAt(double relX, double relY, bool realtime)
         {
             _isRealtime = realtime;
-            _anchor = x < 0 || y < 0 ? DefaultAnchor() : new Point(x, y);
+            if (!Visible || _area.IsEmpty) _area = ForegroundWorkingArea();
+            _anchor = relX < 0 || relY < 0
+                ? DefaultAnchor(_area, ScaleAt(Center(_area)))
+                : FromRelative(relX, relY, _area, ScaleAt(Center(_area)));
         }
 
-        // 預設：主螢幕工作區水平置中；以最高的即時版型貼齊底部留白，兩種模式的計時膠囊位置相同
-        private Point DefaultAnchor()
+        // 沒有焦點視窗時（剛解鎖、焦點切換中）改用滑鼠所在的螢幕，比固定用主螢幕更接近使用者正在看的地方
+        private static Rectangle ForegroundWorkingArea()
         {
-            float scale = GetScale();
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            IntPtr fg = GetForegroundWindow();
+            return (fg == IntPtr.Zero ? Screen.FromPoint(Cursor.Position) : Screen.FromHandle(fg)).WorkingArea;
+        }
+
+        private static Point Center(Rectangle r)
+        {
+            return new Point(r.Left + r.Width / 2, r.Top + r.Height / 2);
+        }
+
+        // 該點所在螢幕的縮放比例。各螢幕縮放不同時，膠囊拖到哪個螢幕就用那個螢幕的比例畫
+        private static float ScaleAt(Point p)
+        {
+            try
+            {
+                POINT pt;
+                pt.X = p.X;
+                pt.Y = p.Y;
+                uint dx, dy;
+                if (GetDpiForMonitor(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), MDT_EFFECTIVE_DPI, out dx, out dy) == 0 && dx >= 96)
+                {
+                    return dx / 96.0f;
+                }
+            }
+            catch
+            {
+            }
+            return 1f;
+        }
+
+        // 預設：工作區水平置中；以最高的即時版型貼齊底部留白，兩種模式的計時膠囊位置相同
+        internal static Point DefaultAnchor(Rectangle wa, float scale)
+        {
             int tabW = (int)Math.Round(SingleW * scale);
             int x = wa.Left + (wa.Width - tabW) / 2;
             int y = wa.Bottom - (int)Math.Round((RealtimeH + BottomMargin) * scale);
             return new Point(x, y);
         }
 
-        // 恢復預設位置；顯示中就立刻移過去
+        // 計時膠囊左上角可放的範圍：每種版型都完整留在工作區內。最寬的即時版型以計時膠囊置中，左右各多出一截；
+        // 最高的也是即時版型，從計時膠囊頂端往下延伸。相對位置 0 是範圍的左（上）緣、1 是右（下）緣，
+        // 所以換到大小、縮放不同的螢幕時，貼邊的還是貼邊、置中的還是置中
+        internal static Rectangle AnchorRange(Rectangle wa, float scale)
+        {
+            int side = (int)Math.Round((RealtimeW - SingleW) / 2f * scale);
+            int w = wa.Width - 2 * side - (int)Math.Round(SingleW * scale);
+            int h = wa.Height - (int)Math.Round(RealtimeH * scale);
+            return new Rectangle(wa.Left + side, wa.Top, Math.Max(0, w), Math.Max(0, h));
+        }
+
+        internal static Point FromRelative(double relX, double relY, Rectangle wa, float scale)
+        {
+            Rectangle r = AnchorRange(wa, scale);
+            return new Point(
+                r.Left + (int)Math.Round(Clamp01(relX) * r.Width),
+                r.Top + (int)Math.Round(Clamp01(relY) * r.Height));
+        }
+
+        // 拖出範圍外的放開位置會收回範圍內，下次顯示時整個膠囊都在螢幕上
+        internal static void ToRelative(Point anchor, Rectangle wa, float scale, out double relX, out double relY)
+        {
+            Rectangle r = AnchorRange(wa, scale);
+            relX = r.Width > 0 ? Clamp01((anchor.X - r.Left) / (double)r.Width) : 0.5;
+            relY = r.Height > 0 ? Clamp01((anchor.Y - r.Top) / (double)r.Height) : 0.5;
+        }
+
+        private static double Clamp01(double v)
+        {
+            return v < 0 ? 0 : (v > 1 ? 1 : v);
+        }
+
+        // 恢復預設位置；顯示中就在目前的螢幕立刻移過去
         public void ResetPosition()
         {
-            _anchor = DefaultAnchor();
-            if (Visible) RenderFrame();
+            if (!Visible || _area.IsEmpty) return;
+            _anchor = DefaultAnchor(_area, ScaleAt(Center(_area)));
+            RenderFrame();
         }
 
         // 目前版型的本體邏輯尺寸，以及計時膠囊左緣相對於本體左緣的距離
@@ -244,7 +321,7 @@ namespace AirAsrClient
             if (Visible) RenderFrame();
         }
 
-        public void ShowListening(bool realtime, int savedX, int savedY)
+        public void ShowListening(bool realtime, double savedX, double savedY)
         {
             _processing = false;
             _errorTimer.Stop();
@@ -288,13 +365,13 @@ namespace AirAsrClient
             if (Visible) RenderFrame();
         }
 
-        public void ShowError(string message, int savedX, int savedY)
+        public void ShowError(string message, double savedX, double savedY)
         {
             ShowError(message, savedX, savedY, ErrorShowMs);
         }
 
         // showMs 小於等於 0：不自動消失，等呼叫端 HideCapsule 或下一次 ShowListening（等待重送時用）
-        public void ShowError(string message, int savedX, int savedY, int showMs)
+        public void ShowError(string message, double savedX, double savedY, int showMs)
         {
             _errorTimer.Stop();
             _processing = false;
@@ -317,24 +394,6 @@ namespace AirAsrClient
             Hide();
         }
 
-        private float GetScale()
-        {
-            try
-            {
-                if (IsHandleCreated)
-                {
-                    uint dpi = GetDpiForWindow(Handle);
-                    if (dpi >= 96) return dpi / 96.0f;
-                }
-            }
-            catch
-            {
-            }
-            using (Graphics g = CreateGraphics())
-            {
-                return g.DpiX / 96.0f;
-            }
-        }
 
         // 點一下（按下後沒有拖曳就放開）；拖曳不會觸發
         public event Action Clicked;
@@ -393,18 +452,28 @@ namespace AirAsrClient
             _dragging = false;
             if (_dragMoved)
             {
-                if (_onPositionSaved != null) _onPositionSaved(_anchor.X, _anchor.Y);
+                // 放開時計時膠囊中心所在的螢幕就是新的螢幕，位置換算成那個螢幕上的相對位置
+                _area = Screen.FromPoint(TabCenter()).WorkingArea;
+                double relX, relY;
+                ToRelative(_anchor, _area, ScaleAt(Center(_area)), out relX, out relY);
+                if (_onPositionSaved != null) _onPositionSaved(relX, relY);
                 return;
             }
             Action clicked = Clicked;
             if (released && clicked != null) clicked();
         }
 
+        // 計時膠囊中心；拖曳中依這一點換用所在螢幕的縮放（半個膠囊寬以 1 倍估算，只用來判斷在哪個螢幕）
+        private Point TabCenter()
+        {
+            return new Point(_anchor.X + SingleW / 2, _anchor.Y + SingleH / 2);
+        }
+
         private void RenderFrame()
         {
             if (!IsHandleCreated) return;
 
-            float scale = GetScale();
+            float scale = ScaleAt(TabCenter());
             bool hasError = !string.IsNullOrEmpty(_errorText);
             bool realtimeLayout = _isRealtime && !hasError;
             int logicalW, logicalH;
