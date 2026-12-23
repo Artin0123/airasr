@@ -658,14 +658,13 @@ namespace AirAsrClient
             cb.CheckedChanged += delegate { SaveLocalConfig(); };
             return cb;
         }
-        // 即時聽寫不使用單次來源，也不套用潤飾：潤飾取消勾選、不能按、文字變灰
+        // 即時聽寫不使用單次來源，也不套用潤飾：兩者不能改、文字變灰，但原本的選擇照樣保留，切回單次聽寫時還在
         private void ApplyDictModeToOptions()
         {
             bool single = _singleRadio.Checked;
             _singleSourceCombo.Enabled = single;
             _polishCheck.AutoCheck = single;
             _polishCheck.ForeColor = single ? Theme.Text : Theme.Muted;
-            if (!single) _polishCheck.Checked = false;
         }
 
         private void LoadConfigToUi()
@@ -687,7 +686,7 @@ namespace AirAsrClient
                 else if (string.Equals(_config.writeMethod, "shiftinsert", StringComparison.OrdinalIgnoreCase)) _writeMethodCombo.SelectedIndex = 2;
                 else _writeMethodCombo.SelectedIndex = 0;
 
-                _polishCheck.Checked = _config.usePolish && _singleRadio.Checked;
+                _polishCheck.Checked = _config.usePolish;
                 _vocabCheck.Checked = _config.useVocab;
                 _soundCheck.Checked = _config.sound;
             }
