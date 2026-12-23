@@ -542,9 +542,8 @@ namespace AirAsrClient
             float rim = Rim * scale;
             GraphicsPath frame;
             GraphicsPath well;
-            RectangleF lightBox = new RectangleF(pad, pad, w, h);
-            RectangleF lowerBox = RectangleF.Empty;
-            float blendTop = 0f, blendBottom = 0f;
+            RectangleF topBox = new RectangleF(pad, pad, w, h);
+            RectangleF bottomBox = topBox;
 
             if (realtime)
             {
@@ -558,13 +557,9 @@ namespace AirAsrClient
                 frame = CapsuleRenderer.CreateFusedPath(cx, pad, topHalf, r, botTop, botBottom, botHalf, r, fr);
                 well = CapsuleRenderer.CreateFusedPath(cx, pad + rim, topHalf - rim, r - rim,
                     botTop + rim, botBottom - rim, botHalf - rim, r - rim, fr + rim);
-                // 上方計時膠囊照單獨的計時膠囊受光（有沒有預覽看起來都一樣），下方文字膠囊照自己的大小受光，
-                // 兩者重疊的那一段逐列過渡，接合處不會多出一道亮帶或斷層
-                float tabH = SingleH * scale;
-                lightBox = new RectangleF(cx - topHalf, pad, topHalf * 2f, tabH);
-                lowerBox = new RectangleF(pad, botTop, w, botBottom - botTop);
-                blendTop = botTop;
-                blendBottom = pad + tabH;
+                // 頂部反光與單獨的計時膠囊相同（有沒有預覽看起來都一樣），底部回光與單獨膠囊的底部相同，只是寬度跟著文字膠囊
+                topBox = new RectangleF(cx - topHalf, pad, topHalf * 2f, SingleH * scale);
+                bottomBox = new RectangleF(pad, botTop, w, botBottom - botTop);
             }
             else
             {
@@ -576,7 +571,7 @@ namespace AirAsrClient
             using (frame)
             using (well)
             {
-                return CapsuleRenderer.Render(w + 2 * pad, h + 2 * pad, scale, frame, well, lightBox, lowerBox, blendTop, blendBottom, Bg);
+                return CapsuleRenderer.Render(w + 2 * pad, h + 2 * pad, scale, frame, well, topBox, bottomBox, Bg);
             }
         }
 

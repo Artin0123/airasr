@@ -102,13 +102,14 @@ namespace AirAsrClient
         // frame：外框形狀；well：內凹形狀；lightBox：CSS 光場的參考框（外形的外接矩形）。座標皆為裝置像素。
         public static Bitmap Render(int w, int h, float scale, GraphicsPath frame, GraphicsPath well, RectangleF lightBox, Color baseColor)
         {
-            return Render(w, h, scale, frame, well, lightBox, RectangleF.Empty, 0f, 0f, baseColor);
+            return Render(w, h, scale, frame, well, lightBox, lightBox, baseColor);
         }
 
-        // 兩段光場：blendTop 以上用 lightBox，blendBottom 以下用 lowerBox，中間逐列線性過渡。
-        // 即時模式的融合外形用：上方計時膠囊與單獨的計時膠囊受光完全相同，切換版型時看不出差異；下方文字膠囊照自己的大小受光
+        // 光場的兩個光源分別對齊兩個框：頂部的反光照 topBox 的上緣，底部的回光照 bottomBox 的下緣，畫在同一層。
+        // 單獨的膠囊兩個框相同；即時模式的融合外形，頂部用上方計時膠囊的框（與單獨的計時膠囊一模一樣），
+        // 底部用下方文字膠囊的框（與單獨膠囊的底部一樣），中間沒有第二道反光
         public static Bitmap Render(int w, int h, float scale, GraphicsPath frame, GraphicsPath well,
-            RectangleF lightBox, RectangleF lowerBox, float blendTop, float blendBottom, Color baseColor)
+            RectangleF topBox, RectangleF bottomBox, Color baseColor)
         {
             float[] dst = new float[w * h * 4]; // 預乘 alpha，B G R A
             float[] frameMask = RenderMask(w, h, frame, 0f, 0f);
@@ -124,11 +125,11 @@ namespace AirAsrClient
 
             // 2. 外框底色 + 亮面光暈
             CompositeColor(dst, baseColor, frameMask, 1f, null);
-            CompositeLayer(dst, RenderLight(w, h, lightBox, lowerBox, blendTop, blendBottom, 0f, 0f), frameMask);
+            CompositeLayer(dst, RenderHighlight(w, h, topBox, bottomBox, 0f, 0f), frameMask);
 
             // 3. 內凹區：同底色蓋掉外框光暈，再放上與外框 1:1 對齊、錯位後的光場
             CompositeColor(dst, baseColor, wellMask, 1f, null);
-            CompositeLayer(dst, RenderLight(w, h, lightBox, lowerBox, blendTop, blendBottom, ParallaxX * scale, ParallaxY * scale), wellMask);
+            CompositeLayer(dst, RenderHighlight(w, h, topBox, bottomBox, ParallaxX * scale, ParallaxY * scale), wellMask);
 
             // 4. 內陰影：位移後的內凹形狀之「外側」模糊，再限制在內凹區內
             foreach (float[] s in InsetShadows)
@@ -142,50 +143,24 @@ namespace AirAsrClient
             return ToBitmap(dst, w, h);
         }
 
-        // 光場往 (dx, dy) 錯位；lowerBox 為空時只有一段
-        private static int[] RenderLight(int w, int h, RectangleF upper, RectangleF lower, float blendTop, float blendBottom, float dx, float dy)
-        {
-            upper.Offset(dx, dy);
-            int[] top = RenderHighlight(w, h, upper);
-            if (lower.IsEmpty) return top;
-            lower.Offset(dx, dy);
-            int[] bottom = RenderHighlight(w, h, lower);
-            for (int y = 0; y < h; y++)
-            {
-                float t = blendBottom > blendTop ? (y + 0.5f - blendTop) / (blendBottom - blendTop) : (y >= blendTop ? 1f : 0f);
-                if (t <= 0f) continue;
-                if (t > 1f) t = 1f;
-                for (int x = 0, i = y * w; x < w; x++, i++) top[i] = LerpArgb(top[i], bottom[i], t);
-            }
-            return top;
-        }
-
-        private static int LerpArgb(int a, int b, float t)
-        {
-            int r = 0;
-            for (int shift = 0; shift < 32; shift += 8)
-            {
-                int ca = (a >> shift) & 0xFF, cb = (b >> shift) & 0xFF;
-                r |= ((int)Math.Round(ca + (cb - ca) * t) & 0xFF) << shift;
-            }
-            return r;
-        }
-
         // 對應 CSS：
         // radial-gradient(92% 58% at 50% 8%, a.605 0%, a.254 35%, a.097 68%, 0 100%),
         // radial-gradient(76% 38% at 50% 96%, a.121 0%, 0 80%)
-        private static int[] RenderHighlight(int w, int h, RectangleF box)
+        // 內凹區的光場往 (dx, dy) 錯位
+        private static int[] RenderHighlight(int w, int h, RectangleF topBox, RectangleF bottomBox, float dx, float dy)
         {
+            topBox.Offset(dx, dy);
+            bottomBox.Offset(dx, dy);
             using (Bitmap bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
             {
                 using (Graphics g = Graphics.FromImage(bmp))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.Clear(Color.Transparent);
-                    FillRadial(g, box, 0.92f, 0.58f, 0.5f, 0.08f,
+                    FillRadial(g, topBox, 0.92f, 0.58f, 0.5f, 0.08f,
                         new float[] { 0f, 0.35f, 0.68f, 1f },
                         new float[] { 0.605f, 0.254f, 0.097f, 0f });
-                    FillRadial(g, box, 0.76f, 0.38f, 0.5f, 0.96f,
+                    FillRadial(g, bottomBox, 0.76f, 0.38f, 0.5f, 0.96f,
                         new float[] { 0f, 0.8f, 1f },
                         new float[] { 0.121f, 0f, 0f });
                 }
