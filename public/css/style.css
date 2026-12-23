@@ -48,7 +48,9 @@ body {
   font-family: var(--font);
   font-size: 14px;
   line-height: 1.55;
-  min-height: 100vh;
+  /* 手機上 vh 是網址列收起時的高度，比網址列出現時的可見高度高一截；
+     用 vh 會讓整頁多出一段空白可以捲（.app-shell 是 100dvh），所以跟著可見高度走 */
+  min-height: 100dvh;
 }
 
 button,
@@ -114,7 +116,7 @@ input[type="radio"]:hover:not(:disabled) {
 
 /* Login Page */
 .login-wrap {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
