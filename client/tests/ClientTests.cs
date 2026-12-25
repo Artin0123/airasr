@@ -871,6 +871,18 @@ namespace AirAsrClient
                 AssertEqual("0.6,0.9,0.1,0.1,0.9,0.6", string.Join(",", Array.ConvertAll(bars, b => b.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))), "oldest drops off both edges");
             });
 
+            Run("CapsuleForm.IsShellWindow ignores taskbars, desktop and switchers but not apps", delegate
+            {
+                Assert(CapsuleForm.IsShellWindow("Shell_TrayWnd"), "primary taskbar");
+                Assert(CapsuleForm.IsShellWindow("Shell_SecondaryTrayWnd"), "secondary taskbar");
+                Assert(CapsuleForm.IsShellWindow("XamlExplorerHostIslandWindow"), "Win11 Alt+Tab");
+                Assert(CapsuleForm.IsShellWindow("MultitaskingViewFrame"), "Win10 Alt+Tab");
+                Assert(CapsuleForm.IsShellWindow("WorkerW"), "desktop");
+                Assert(!CapsuleForm.IsShellWindow("Chrome_WidgetWin_1"), "browser / Electron app");
+                Assert(!CapsuleForm.IsShellWindow("Notepad"), "notepad");
+                Assert(!CapsuleForm.IsShellWindow(""), "unknown class");
+            });
+
             Run("CapsuleForm.ExceedsDragThreshold treats small jitter as a click", delegate
             {
                 Size drag = new Size(4, 4);

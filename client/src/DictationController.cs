@@ -528,7 +528,6 @@ namespace AirAsrClient
                     entry.type = "transcript";
                     entry.source = rec.Source;
                     entry.mode = "single";
-                    entry.app = app;
                     entry.session = session;
                     entry.resent = resent;
                     entry.duration = Math.Round(rec.Duration, 1);
@@ -619,7 +618,6 @@ namespace AirAsrClient
             entry.type = "transcript";
             entry.source = "google";
             entry.mode = "realtime";
-            entry.app = _targetApp;
             entry.session = _session;
             entry.duration = Math.Round(Math.Max(0, sinceLast), 1);
             entry.elapsed = 0;
@@ -770,10 +768,13 @@ namespace AirAsrClient
             _capsule.HideCapsule();
         }
 
-        // 轉寫結果在這裡（UI 執行緒）就寫進紀錄，順序與錯誤紀錄一致；就算貼上卡住或失敗，紀錄裡也已經有文字
+        // 轉寫結果在這裡（UI 執行緒）就寫進紀錄，順序與錯誤紀錄一致；就算貼上卡住或失敗，紀錄裡也已經有文字。
+        // 紀錄的程式取文字要貼上的這一刻的前景程式（貼上執行緒緊接著就送出按鍵），不是開始錄音時的：
+        // 中途切到別的視窗時，文字貼進新的視窗，紀錄也記新的。之後這筆的貼上失敗紀錄也沿用同一個程式
         private void EnqueuePaste(string text, string writeMethod, LogEntry entry, bool excludeFromHistory)
         {
             if (_disposed || string.IsNullOrWhiteSpace(text)) return;
+            entry.app = PasteInjector.GetForegroundAppName();
             LogStore.Append(entry);
             NotifyLogsUpdated();
 

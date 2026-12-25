@@ -82,6 +82,24 @@ namespace AirAsrClient
         private const uint MONITOR_DEFAULTTONEAREST = 2;
         private const int MDT_EFFECTIVE_DPI = 0;
 
+        private delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmod, WinEventProc proc,
+            uint idProcess, uint idThread, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern bool UnhookWinEvent(IntPtr hook);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int maxCount);
+
+        private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        private const int OBJID_WINDOW = 0;
+        // 焦點換了之後等這麼久才跟過去：Alt+Tab、開始功能表這類過程中焦點會短暫經過其他視窗，只認最後停下來的那個
+        private const int FollowDelayMs = 150;
+
         // 尺寸為邏輯像素，繪製時乘上 DPI 比例
         private const int SingleW = 150;        // 上方計時膠囊
         private const int SingleH = 48;
@@ -156,6 +174,10 @@ namespace AirAsrClient
         private Point _dragStartScreen;
         private Point _dragStartAnchor;
         private Action<double, double> _onPositionSaved;
+        private double _relX = -1, _relY = -1;  // 目前使用的相對位置，換螢幕時用它在新螢幕上重算
+        private readonly Timer _followTimer;
+        private readonly WinEventProc _foregroundProc; // 存成欄位，避免委派被 GC 回收後系統還在呼叫
+        private IntPtr _foregroundHook = IntPtr.Zero;
 
         public CapsuleForm(Action<double, double> onPositionSaved)
         {
@@ -178,6 +200,15 @@ namespace AirAsrClient
                 _errorText = "";
                 Hide();
             };
+
+            _followTimer = new Timer();
+            _followTimer.Interval = FollowDelayMs;
+            _followTimer.Tick += delegate
+            {
+                _followTimer.Stop();
+                FollowForeground();
+            };
+            _foregroundProc = OnForegroundChanged;
 
             MouseDown += OnCapsuleMouseDown;
             MouseMove += OnCapsuleMouseMove;
@@ -202,14 +233,22 @@ namespace AirAsrClient
 
         // 位置以「上方計時膠囊的左上角」為準，所以單次、即時、錯誤三種版型切換時，計時膠囊都停在同一個地方。
         // 設定檔存的是相對位置（relX、relY，0～1，見 AnchorRange），小於 0 表示用預設位置。
-        // 從隱藏到顯示時才決定螢幕：目前焦點視窗所在的螢幕；顯示中換版型不換螢幕，膠囊不會跳走
+        // 從隱藏到顯示時決定螢幕：目前焦點視窗所在的螢幕；顯示中換版型不換螢幕，膠囊不會跳走。
+        // 顯示中使用者把焦點切到另一個螢幕上的視窗時，膠囊跟過去（見 FollowForeground）
         public void PositionAt(double relX, double relY, bool realtime)
         {
             _isRealtime = realtime;
+            _relX = relX;
+            _relY = relY;
             if (!Visible || _area.IsEmpty) _area = ForegroundWorkingArea();
-            _anchor = relX < 0 || relY < 0
+            PlaceOnArea();
+        }
+
+        private void PlaceOnArea()
+        {
+            _anchor = _relX < 0 || _relY < 0
                 ? DefaultAnchor(_area, ScaleAt(Center(_area)))
-                : FromRelative(relX, relY, _area, ScaleAt(Center(_area)));
+                : FromRelative(_relX, _relY, _area, ScaleAt(Center(_area)));
         }
 
         // 沒有焦點視窗時（剛解鎖、焦點切換中）改用滑鼠所在的螢幕，比固定用主螢幕更接近使用者正在看的地方
@@ -217,6 +256,84 @@ namespace AirAsrClient
         {
             IntPtr fg = GetForegroundWindow();
             return (fg == IntPtr.Zero ? Screen.FromPoint(Cursor.Position) : Screen.FromHandle(fg)).WorkingArea;
+        }
+
+        // 只在膠囊顯示時監聽焦點變化，收起時就解除，平常不多花任何資源
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (Visible)
+            {
+                if (_foregroundHook == IntPtr.Zero)
+                {
+                    // OUTOFCONTEXT：回呼經由這個執行緒（UI）的訊息迴圈送來，不會注入其他程式
+                    _foregroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero,
+                        _foregroundProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+                }
+            }
+            else
+            {
+                StopFollowing();
+            }
+        }
+
+        private void StopFollowing()
+        {
+            _followTimer.Stop();
+            if (_foregroundHook != IntPtr.Zero)
+            {
+                UnhookWinEvent(_foregroundHook);
+                _foregroundHook = IntPtr.Zero;
+            }
+        }
+
+        private void OnForegroundChanged(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+        {
+            if (idObject != OBJID_WINDOW || !Visible) return;
+            // 每次焦點變化都重新計時，連續切換時只處理最後一次
+            _followTimer.Stop();
+            _followTimer.Start();
+        }
+
+        // 焦點停在另一個螢幕的視窗上：膠囊以同樣的相對位置搬到那個螢幕。拖曳中不搬，以使用者手上的位置為準
+        private void FollowForeground()
+        {
+            if (!Visible || _dragging || _area.IsEmpty) return;
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero || IsShellWindow(ClassNameOf(fg))) return;
+            Rectangle area = Screen.FromHandle(fg).WorkingArea;
+            if (area == _area) return;
+            _area = area;
+            PlaceOnArea();
+            RenderFrame();
+        }
+
+        private static string ClassNameOf(IntPtr hwnd)
+        {
+            System.Text.StringBuilder sb = new System.Text.StringBuilder(256);
+            return GetClassName(hwnd, sb, sb.Capacity) > 0 ? sb.ToString() : "";
+        }
+
+        // 不算「使用者選了要打字的視窗」的系統介面：工作列、桌面、Alt+Tab 切換畫面、開始功能表與搜尋、通知中心等。
+        // 這些視窗拿到焦點時膠囊不動（例如按住 Alt+Tab 停在切換畫面時，或點另一個螢幕的工作列時）
+        internal static bool IsShellWindow(string className)
+        {
+            switch (className)
+            {
+                case "Shell_TrayWnd":                  // 主螢幕工作列
+                case "Shell_SecondaryTrayWnd":         // 其他螢幕的工作列
+                case "Progman":                        // 桌面
+                case "WorkerW":                        // 桌面（換桌布後的那一層）
+                case "MultitaskingViewFrame":          // Windows 10 的 Alt+Tab
+                case "XamlExplorerHostIslandWindow":   // Windows 11 的 Alt+Tab、工作檢視
+                case "ForegroundStaging":              // 切換視窗過程中的暫存視窗
+                case "Windows.UI.Core.CoreWindow":     // 開始功能表、搜尋、通知中心、快速設定
+                case "NotifyIconOverflowWindow":       // 系統匣展開的隱藏圖示
+                case "TopLevelWindowForOverflowXamlIsland": // Windows 11 的系統匣展開
+                    return true;
+                default:
+                    return false;
+            }
         }
 
         private static Point Center(Rectangle r)
@@ -288,8 +405,10 @@ namespace AirAsrClient
         // 恢復預設位置；顯示中就在目前的螢幕立刻移過去
         public void ResetPosition()
         {
+            _relX = -1;
+            _relY = -1;
             if (!Visible || _area.IsEmpty) return;
-            _anchor = DefaultAnchor(_area, ScaleAt(Center(_area)));
+            PlaceOnArea();
             RenderFrame();
         }
 
@@ -462,6 +581,8 @@ namespace AirAsrClient
                 _area = Screen.FromPoint(TabCenter()).WorkingArea;
                 double relX, relY;
                 ToRelative(_anchor, _area, ScaleAt(Center(_area)), out relX, out relY);
+                _relX = relX;
+                _relY = relY;
                 if (_onPositionSaved != null) _onPositionSaved(relX, relY);
                 return;
             }
@@ -580,6 +701,8 @@ namespace AirAsrClient
             if (disposing)
             {
                 _errorTimer.Dispose();
+                StopFollowing();
+                _followTimer.Dispose();
                 if (_bgCache != null)
                 {
                     _bgCache.Dispose();
